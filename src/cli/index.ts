@@ -13,6 +13,8 @@ import { runMcpServer } from '../mcp/server';
 import { setupAgents } from './setup';
 import { handleClaudeHook, readStdin } from '../core/live';
 import { mainWorktree, worktreeAdd, worktreeList, worktreeRemove, WorktreeDirtyError, WORKTREES_DIR } from '../core/git';
+import { readInbox, takeInbox, tell, type InboxMessage } from '../core/inbox';
+import { runAsk } from '../core/ask';
 
 const tty = process.stdout.isTTY && !process.env.NO_COLOR;
 const c = (code: string) => (s: string) => (tty ? `\x1b[${code}m${s}\x1b[0m` : s);
@@ -49,7 +51,7 @@ export function parseArgs(argv: string[]): Parsed {
   }
   return out;
 }
-const VALUE_FLAGS = new Set(['agent', 'limit', 'from', 'to', 'reason', 'tag', 'project', 'scope']);
+const VALUE_FLAGS = new Set(['agent', 'limit', 'from', 'to', 'reason', 'tag', 'project', 'scope', 'by', 'timeout']);
 const SHORT: Record<string, string> = { n: 'limit', a: 'agent', g: 'global', p: 'project', j: 'json' };
 
 const HELP = `${bold('baton')}: one terminal for Claude Code and Codex
@@ -72,8 +74,16 @@ ${bold('Shared memory')} (one memory, read by both agents)
   baton memory unlink
 ${bold('Usage and handoff')}
   baton usage                how much of each agent's usage window is gone (exact for Codex, estimated for Claude)
-  baton handoff [--from claude] [--reason ...] [--no-start]
+  baton handoff [--from claude] [--reason ...] [--no-start] [--offer]
                              write a handoff brief and start the other agent on it
+                             (--offer: inside Baton, also offer it on a tab with a button)
+${bold('Talking between agents')} (the slash commands use these)
+  baton ask claude|codex <question>
+                             run the other agent once in this folder, read-only, and print
+                             its answer (uses that agent's usage). --timeout 8 (minutes), --stdin
+  baton tell claude|codex <message>
+                             leave a message for that agent's Baton tab in this folder
+  baton inbox [claude|codex] print and clear messages left for an agent here (--all, --keep)
 ${bold('Parallel work')} (one git worktree and branch per task, under .baton/worktrees)
   baton worktree new <name> [--agent claude|codex]
                              make an isolated worktree on branch baton/<name> and start the agent there
@@ -81,11 +91,29 @@ ${bold('Parallel work')} (one git worktree and branch per task, under .baton/wor
   baton worktree rm <name> [--force]
                              remove a worktree folder (keeps its branch; refuses uncommitted work without --force)
 ${bold('Agent integration')}
-  baton setup [--dry-run]    register Baton's memory server with Claude Code and Codex, and
-                             install the hook that brings Claude back in the same tab
+  baton setup [--dry-run]    register Baton's memory server with Claude Code and Codex,
+                             install the hook that brings Claude back in the same tab, and
+                             add the slash commands (/ask-codex, /prompts:ask-claude, ...)
   baton mcp                  run the MCP server on stdio (agents start this themselves)
 
-Add --json to projects, sessions, memory and usage for machine-readable output.`;
+Add --json to projects, sessions, memory, usage and inbox for machine-readable output.`;
+
+function agentArg(v: string | undefined, usage: string): AgentKind {
+  if (v === 'claude' || v === 'codex') return v;
+  throw new Error(usage);
+}
+
+function fromArg(v: unknown, to: AgentKind): AgentKind | 'user' {
+  if (v === 'claude' || v === 'codex' || v === 'user') return v;
+  return otherAgent(to);
+}
+
+export function formatInbox(m: InboxMessage, showFolder = false): string {
+  const from = m.from === 'user' ? 'You' : AGENT_NAME[m.from];
+  const head = `${bold(`From ${from}`)} to ${AGENT_NAME[m.to]}  ${dim(fmtAgo(Date.parse(m.at)))}${showFolder ? dim('  ' + m.cwd) : ''}`;
+  const body = m.kind === 'handoff' && m.prompt ? `${m.text}\n${m.prompt}` : m.text;
+  return `${head}\n${body.replace(/^/gm, '  ')}\n`;
+}
 
 function print(o: unknown, json: boolean, human: () => void) {
   if (json) console.log(JSON.stringify(o, null, 2));
@@ -236,7 +264,8 @@ export async function main(argv: string[]): Promise<number> {
       if (sub === 'add') {
         const text = rest.slice(1).join(' ');
         const tags = typeof p.flags.tag === 'string' ? p.flags.tag.split(',') : [];
-        const e = addMemory({ scope, project: cwd, text, by: 'user', tags });
+        const by = typeof p.flags.by === 'string' ? p.flags.by : 'user';
+        const e = addMemory({ scope, project: cwd, text, by, tags });
         console.log(`Saved ${dim(e.id)} to ${scope} memory.`);
         return 0;
       }
@@ -292,6 +321,11 @@ export async function main(argv: string[]): Promise<number> {
       console.log(`Handoff brief written to ${bold(h.relPath)}${h.session ? dim(` (from ${AGENT_NAME[from]} session ${h.session.id.slice(0, 8)})`) : ''}`);
       if (p.flags['no-start']) {
         console.log(`Start ${AGENT_NAME[to]} with:\n  ${displayCommand(agentArgv({ kind: to, cwd, prompt: h.prompt }, loadSettings()))}`);
+        if (p.flags.offer && process.env.BATON === '1') {
+          // Running in a Baton tab: the app offers a button to open the other agent on the brief.
+          tell({ to, from, kind: 'handoff', cwd, text: `${AGENT_NAME[from]} wrote a handoff brief for ${AGENT_NAME[to]}: ${h.relPath}`, brief: h.relPath, briefFile: h.file, prompt: h.prompt });
+          console.log(`Baton will offer to open ${AGENT_NAME[to]} with the brief.`);
+        }
         return 0;
       }
       return runAttached({ kind: to, cwd, prompt: h.prompt, sessionId: to === 'claude' ? newSessionId() : undefined });
@@ -353,6 +387,62 @@ export async function main(argv: string[]): Promise<number> {
       throw new Error(`Unknown worktree command "${sub}". Use new, list or rm.`);
     }
 
+    case 'ask': {
+      const to = agentArg(rest[0], 'Usage: baton ask claude|codex <question>');
+      let question = rest.slice(1).join(' ');
+      if (p.flags.stdin) question = (question ? question + '\n\n' : '') + (await readStdin());
+      if (!question.trim()) throw new Error(`Usage: baton ask ${to} <question>`);
+      const from = fromArg(p.flags.from, to);
+      // Under the 10 minutes an agent's shell tool waits at most, so the answer (or the reason) gets back.
+      const minutes = Number(p.flags.timeout) > 0 ? Number(p.flags.timeout) : 8;
+      console.error(dim(`Asking ${AGENT_NAME[to]} in ${cwd} (read-only, uses ${AGENT_NAME[to]}'s usage)...`));
+      let wrote = false;
+      const r = await runAsk({
+        to,
+        from,
+        cwd,
+        question,
+        settings: loadSettings(),
+        timeoutMs: minutes * 60000,
+        onOutput: (d) => {
+          wrote = true;
+          process.stdout.write(d);
+        },
+      });
+      if (wrote && !r.answer.endsWith('\n')) process.stdout.write('\n');
+      if (r.code !== 0) {
+        console.error(red(`${AGENT_NAME[to]} didn't answer (exit ${r.code}).`));
+        if (r.errors.trim()) console.error(r.errors.trim().split('\n').slice(-15).join('\n'));
+      } else if (!r.answer.trim()) console.error(dim(`${AGENT_NAME[to]} finished without an answer.`));
+      return r.code;
+    }
+
+    case 'tell': {
+      const to = agentArg(rest[0], 'Usage: baton tell claude|codex <message>');
+      let text = rest.slice(1).join(' ');
+      if (p.flags.stdin) text = (text ? text + '\n\n' : '') + (await readStdin());
+      const m = tell({ to, from: fromArg(p.flags.from, to), cwd, text });
+      print(m, json, () => {
+        console.log(`Left a message for ${AGENT_NAME[to]} ${dim(m.id)}.`);
+        console.log(dim(`Baton shows it on a ${AGENT_NAME[to]} tab in this folder, with a button to send it. Or run \`baton inbox ${to}\` there.`));
+      });
+      return 0;
+    }
+
+    case 'inbox': {
+      const agent = rest[0] ? agentArg(rest[0], 'Usage: baton inbox [claude|codex]') : undefined;
+      const where = p.flags.all ? undefined : cwd;
+      const list = p.flags.keep ? readInbox(agent, where) : takeInbox(agent, where);
+      print(list, json, () => {
+        if (!list.length) {
+          console.log(`No messages${agent ? ` for ${AGENT_NAME[agent]}` : ''}${where ? ' in this folder' : ''}.`);
+          return;
+        }
+        for (const m of list) console.log(formatInbox(m, !where));
+      });
+      return 0;
+    }
+
     case 'setup': {
       const steps = setupAgents({ dryRun: !!p.flags['dry-run'] });
       for (const s of steps) console.log(`${s.done ? green('ok  ') : dim('--  ')}${s.agent.padEnd(7)} ${s.action}${s.note ? dim('  ' + s.note) : ''}`);
@@ -360,7 +450,7 @@ export async function main(argv: string[]): Promise<number> {
     }
 
     case 'hook':
-      // Run by Claude Code on SessionStart/SessionEnd. Must stay silent and never fail the session.
+      // Run by Claude Code on its session, prompt, notification and stop events. Must stay silent and never fail the session.
       if (rest[0] === 'claude') {
         try {
           handleClaudeHook(await readStdin());

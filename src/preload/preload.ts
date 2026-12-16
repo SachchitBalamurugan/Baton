@@ -32,6 +32,8 @@ const api: BatonApi = {
   worktreeCreate: (repo, name) => ipcRenderer.invoke('worktree:create', { repo, name }),
   worktreeList: (repo) => ipcRenderer.invoke('worktree:list', repo),
   worktreeRemove: (path, force) => ipcRenderer.invoke('worktree:remove', { path, force: !!force }),
+  inbox: () => ipcRenderer.invoke('inbox:list'),
+  inboxDone: (id) => ipcRenderer.invoke('inbox:done', id),
 
   memory: (project) => ipcRenderer.invoke('memory:get', project),
   memoryAdd: (scope, text, project) => ipcRenderer.invoke('memory:add', scope, text, project),
@@ -58,6 +60,7 @@ const api: BatonApi = {
   onTabState: (cb) => listen('tab:state', cb),
   onFocusTab: (cb) => listen('tab:focus', cb),
   setActiveTab: (tabId) => ipcRenderer.send('tab:active', tabId),
+  onInbox: (cb) => listen('inbox', cb),
 };
 
 contextBridge.exposeInMainWorld('baton', api);

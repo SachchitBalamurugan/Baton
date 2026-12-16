@@ -8,11 +8,12 @@ import type { Settings, SavedTab } from '../core/settings';
 import type { AgentUsage, UsageHistory, UsageDay, UsageTopProject, UsageTopSession } from '../core/usage';
 import type { LimitMatch } from '../core/detect';
 import type { AgentKind, SessionInfo, TabKind } from '../core/types';
+import type { InboxMessage } from '../core/inbox';
 
 import type { WorktreeEntry, SetupResult } from '../core/git';
 
 export type { WorktreeEntry, SetupResult };
-export type { Project, MemoryEntry, Settings, SavedTab, AgentUsage, LimitMatch, AgentKind, SessionInfo, TabKind, UsageHistory, UsageDay, UsageTopProject, UsageTopSession };
+export type { Project, MemoryEntry, Settings, SavedTab, AgentUsage, LimitMatch, AgentKind, SessionInfo, TabKind, UsageHistory, UsageDay, UsageTopProject, UsageTopSession, InboxMessage };
 
 export interface SpawnRequest {
   kind: TabKind;
@@ -122,6 +123,10 @@ export interface BatonApi {
   worktreeCreate(repo: string, name: string): Promise<WorktreeCreateResult>;
   worktreeList(repo: string): Promise<WorktreeView[]>;
   worktreeRemove(path: string, force?: boolean): Promise<{ path: string; branch?: string }>;
+  /** Messages agents left for each other (`baton tell`). */
+  inbox(): Promise<InboxMessage[]>;
+  /** Remove a message once the user sent or dismissed it. */
+  inboxDone(id: string): Promise<boolean>;
 
   memory(project?: string): Promise<MemoryView>;
   memoryAdd(scope: 'project' | 'global', text: string, project?: string): Promise<void>;
@@ -145,6 +150,7 @@ export interface BatonApi {
   onUsage(cb: (u: UsagePayload) => void): () => void;
   onSession(cb: (tabId: number, sessionId: string) => void): () => void;
   onAgent(cb: (tabId: number, live: LiveTabAgent) => void): () => void;
+  onInbox(cb: (messages: InboxMessage[]) => void): () => void;
   /** The agent in a tab needs input, finished, or went back to normal (state null). */
   onTabState(cb: (tabId: number, s: TabAgentState) => void): () => void;
   /** A desktop alert was clicked: show this tab. */
