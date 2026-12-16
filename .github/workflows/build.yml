@@ -37,9 +37,11 @@ jobs:
       - run: npm run dist:win
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      # The upload can fail when the account's Actions storage is full; the build itself is what matters.
       - uses: actions/upload-artifact@v4
+        continue-on-error: true
         with:
           name: baton-windows
-          path: |
-            release/*.exe
+          path: release/Baton Setup *.exe
+          retention-days: 7
           if-no-files-found: error

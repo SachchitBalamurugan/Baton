@@ -50,7 +50,7 @@ baton setup
 
 ### Installer
 
-`npm run dist:win` builds an NSIS installer and a portable .exe into `release/`. The GitHub Actions workflow builds the same on every push; download them from the run's artifacts. The builds are not code signed yet, so Windows SmartScreen will warn on first run.
+`npm run dist:win` builds an NSIS installer and a portable .exe into `release/`. The GitHub Actions workflow builds the installer on every push and keeps it as a run artifact for 7 days, when the account has Actions storage left. The builds are not code signed yet, so Windows SmartScreen will warn on first run.
 
 ## Command line
 
