@@ -20,6 +20,7 @@ import { loadSettings, loadState, saveSettings, saveState, settingsFile, type Sa
 import type { AgentKind, SessionInfo, TabKind } from '../core/types';
 import { allUsage, otherAgent, shouldOfferHandoff } from '../core/usage';
 import { readJson, writeJson } from '../core/util';
+import { keepClaudeFlags } from '../core/live';
 import type { HandoffResult, InitialState, MemoryView, SessionQueryArgs, SpawnRequest, SpawnResult, UsagePayload } from '../preload/api';
 import { PtyManager } from './ptys';
 
@@ -105,6 +106,7 @@ const ptys = new PtyManager({
   exit: (id, code) => send('pty:exit', id, code),
   limit: (id, m) => send('limit', id, m),
   session: (id, sid) => send('session', id, sid),
+  agent: (id, a) => send('agent', id, a),
 });
 
 // ---------- usage ----------
@@ -311,7 +313,8 @@ function registerIpc() {
     const cwd = dir(req.cwd);
     const resumeId = req.kind === 'shell' ? undefined : sessionId(req.resumeId);
     const prompt = req.kind === 'shell' ? undefined : optStr(req.prompt, 100000);
-    const r = ptys.spawn({ kind: req.kind, cwd, resumeId, prompt }, int(req.cols, 2, 1000), int(req.rows, 1, 500));
+    const args = req.kind === 'claude' && Array.isArray(req.args) ? keepClaudeFlags(req.args.filter((a): a is string => typeof a === 'string')).slice(0, 40) : undefined;
+    const r = ptys.spawn({ kind: req.kind, cwd, resumeId, prompt, args }, int(req.cols, 2, 1000), int(req.rows, 1, 500));
     invalidate();
     return { ...r, kind: req.kind, cwd };
   });
@@ -420,6 +423,7 @@ function registerIpc() {
         cwd: t.cwd,
         sessionId: typeof t.sessionId === 'string' && /^[\w.-]{1,200}$/.test(t.sessionId) ? t.sessionId : undefined,
         title: typeof t.title === 'string' ? t.title.slice(0, 200) : undefined,
+        args: t.kind === 'claude' && Array.isArray(t.args) ? keepClaudeFlags(t.args.filter((a): a is string => typeof a === 'string')).slice(0, 40) : undefined,
       }));
   });
   handle('clipboard:read', () => clipboard.readText());
@@ -452,6 +456,7 @@ function cleanSettings(raw: unknown): Partial<Settings> {
   if (r.handoffMode === 'off' || r.handoffMode === 'ask' || r.handoffMode === 'auto') out.handoffMode = r.handoffMode;
   if (typeof r.restoreTabs === 'boolean') out.restoreTabs = r.restoreTabs;
   if (typeof r.showLogo === 'boolean') out.showLogo = r.showLogo;
+  if (typeof r.agentInShell === 'boolean') out.agentInShell = r.agentInShell;
   return out;
 }
 

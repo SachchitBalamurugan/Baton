@@ -32,6 +32,8 @@ export interface Settings {
   restoreTabs: boolean;
   /** Print the ghost logo at the top of each new tab. */
   showLogo: boolean;
+  /** Run agents inside your shell, so quitting one leaves you at the prompt in the same folder. */
+  agentInShell: boolean;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -49,6 +51,7 @@ export const DEFAULT_SETTINGS: Settings = {
   projectRoots: [],
   restoreTabs: true,
   showLogo: true,
+  agentInShell: true,
 };
 
 export function settingsFile(): string {
@@ -78,6 +81,8 @@ export interface SavedTab {
   cwd: string;
   sessionId?: string;
   title?: string;
+  /** Claude flags kept from the running session (e.g. --model opus). */
+  args?: string[];
 }
 
 export function stateFile(): string {

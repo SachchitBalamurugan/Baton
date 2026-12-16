@@ -16,6 +16,8 @@ export interface SpawnRequest {
   cwd: string;
   resumeId?: string;
   prompt?: string;
+  /** Claude flags to keep (from the session's last run). */
+  args?: string[];
   cols: number;
   rows: number;
 }
@@ -115,4 +117,13 @@ export interface BatonApi {
   onLimit(cb: (tabId: number, match: LimitMatch) => void): () => void;
   onUsage(cb: (u: UsagePayload) => void): () => void;
   onSession(cb: (tabId: number, sessionId: string) => void): () => void;
+  onAgent(cb: (tabId: number, live: LiveTabAgent) => void): () => void;
+}
+
+/** A Claude session the hook saw running (or ending) in a tab. */
+export interface LiveTabAgent {
+  sessionId?: string;
+  cwd?: string;
+  args?: string[];
+  running: boolean;
 }

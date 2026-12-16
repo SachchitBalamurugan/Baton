@@ -3,6 +3,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import type { Settings } from './settings';
 import type { TabKind } from './types';
+import { mergeClaudeFlags } from './live';
 
 export interface LaunchRequest {
   kind: TabKind;
@@ -13,6 +14,8 @@ export interface LaunchRequest {
   prompt?: string;
   /** Claude only: fix the new session's id up front so Baton can track it. */
   sessionId?: string;
+  /** Claude only: flags the session was last started with (kept by Baton's hook). */
+  sessionArgs?: string[];
 }
 
 export interface Argv {
@@ -23,7 +26,7 @@ export interface Argv {
 /** The agent command line for a request, before any Windows wrapping. */
 export function agentArgv(req: LaunchRequest, s: Settings, platform: NodeJS.Platform = process.platform, env = process.env): Argv {
   if (req.kind === 'claude') {
-    const args = [...s.claudeArgs];
+    const args = req.sessionArgs?.length ? mergeClaudeFlags(s.claudeArgs, req.sessionArgs) : [...s.claudeArgs];
     if (req.resumeId) args.push('--resume', req.resumeId);
     else if (req.sessionId) args.push('--session-id', req.sessionId);
     if (req.prompt) args.push(req.prompt);
@@ -120,4 +123,40 @@ export function spawnSpec(argv: Argv, platform: NodeJS.Platform = process.platfo
 /** A one-line, copy-pasteable version of the command (for messages and handoff briefs). */
 export function displayCommand(argv: Argv): string {
   return [argv.command, ...argv.args].map((a) => (/^[\w\-.:\\/=@+,]+$/.test(a) ? a : JSON.stringify(a))).join(' ');
+}
+
+/** Quote one argument for PowerShell. */
+export function psQuote(a: string): string {
+  return `'${a.replace(/'/g, "''")}'`;
+}
+
+/** Quote one argument for a POSIX shell. */
+export function shQuote(a: string): string {
+  return /^[\w\-.:/=@+,]+$/.test(a) ? a : `'${a.replace(/'/g, `'\\''`)}'`;
+}
+
+/**
+ * Start an agent inside the user's shell, so that quitting the agent leaves the shell
+ * prompt in the same folder (and same tab), the way a normal terminal behaves.
+ * Returns null for a shell Baton doesn't know how to drive; the caller then starts the
+ * agent directly.
+ */
+export function inShellSpec(argv: Argv, shell: string, platform: NodeJS.Platform = process.platform, env = process.env): SpawnSpec | null {
+  const agent = resolveExecutable(argv.command, env, platform);
+  if (!agent) return null;
+  const shellPath = resolveExecutable(shell, env, platform) || shell;
+  const base = shellPath.replace(/\\/g, '/').split('/').pop()!.toLowerCase().replace(/\.exe$/, '');
+  if (base === 'pwsh' || base === 'powershell') {
+    const script = `& ${[agent, ...argv.args].map(psQuote).join(' ')}`;
+    return { file: shellPath, args: ['-NoLogo', '-NoExit', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')], found: true };
+  }
+  if (base === 'cmd' && platform === 'win32') {
+    const line = [agent, ...argv.args].map(cmdQuote).join(' ');
+    return { file: shellPath, args: `/d /s /k "${line}"`, found: true };
+  }
+  if (platform !== 'win32' && /^(bash|zsh|sh|dash|ksh|fish)$/.test(base)) {
+    const line = [agent, ...argv.args].map(shQuote).join(' ');
+    return { file: shellPath, args: ['-c', `${line}; exec ${shQuote(shellPath)}`], found: true };
+  }
+  return null;
 }

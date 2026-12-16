@@ -49,6 +49,7 @@ const api: BatonApi = {
   onLimit: (cb) => listen('limit', cb),
   onUsage: (cb) => listen('usage', cb),
   onSession: (cb) => listen('session', cb),
+  onAgent: (cb) => listen('agent', cb),
 };
 
 contextBridge.exposeInMainWorld('baton', api);

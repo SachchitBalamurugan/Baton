@@ -28,8 +28,8 @@ Baton is a desktop app (Electron, xterm.js, ConPTY through node-pty) plus a `bat
 You need [Node.js 22 or newer](https://nodejs.org), Git, and at least one of Claude Code or Codex already installed and signed in.
 
 ```powershell
-git clone https://github.com/SachchitBalamurugan/baton.git
-cd baton
+git clone https://github.com/SachchitBalamurugan/Baton.git
+cd Baton
 npm install
 npm start
 ```
@@ -41,12 +41,20 @@ npm link
 baton help
 ```
 
-To let both agents use the shared memory, run this once. It registers Baton's MCP server with Claude Code (`claude mcp add --scope user`) and adds a `[mcp_servers.baton]` block to `~/.codex/config.toml`. Use `--dry-run` first to see exactly what it would change.
+Run this once. It registers Baton's MCP server with Claude Code (`claude mcp add --scope user`), adds a `[mcp_servers.baton]` block to `~/.codex/config.toml`, and adds a SessionStart and SessionEnd hook to `~/.claude/settings.json` (a copy of the old file is saved next to it as `settings.json.baton-backup`). Use `--dry-run` first to see exactly what it would change.
 
 ```powershell
 baton setup --dry-run
 baton setup
 ```
+
+### Claude comes back after a restart
+
+Close Baton with Claude Code running in a tab, and when Baton opens again that tab runs `claude --resume <id>` for the same conversation, in the same folder, with the flags it was started with (such as `--model opus`, `--permission-mode` or `--add-dir`). Flags that pick a session or a prompt are left out.
+
+Agents run inside your shell (PowerShell, cmd, bash or zsh), so when you quit Claude or Codex you are at the shell prompt in the same folder, not looking at a dead tab. You can turn that off in settings.
+
+This works for Claude you start by hand in a plain shell tab too. That part needs the hook from `baton setup`: Claude Code runs it when a session starts or ends, and it tells Baton which session is running in which tab. Outside Baton the hook does nothing. Codex has no such hook, so a Codex tab comes back only if Baton started it.
 
 ### Installer
 
@@ -102,7 +110,7 @@ Settings live in `~/.baton/settings.json`.
 
 Rex by Superlogical is a native terminal built for agent work. It is closed source, so nothing here comes from its code. Baton was built from Rex's public docs and site.
 
-Matched: projects and persistent sessions, resuming Claude sessions, a command palette and go to anything, per-tab agent status, a CLI with `--json`, restoring tabs on start.
+Matched: projects and persistent sessions, resuming Claude sessions (in the same tab after a restart, with their flags), a command palette and go to anything, per-tab agent status, a CLI with `--json`, restoring tabs on start.
 
 Added or different:
 - Works on Windows today (Rex's Windows app is in early access).

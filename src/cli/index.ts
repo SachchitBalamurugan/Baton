@@ -11,6 +11,7 @@ import { fmtAgo, truncate } from '../core/util';
 import type { AgentKind, TabKind } from '../core/types';
 import { runMcpServer } from '../mcp/server';
 import { setupAgents } from './setup';
+import { handleClaudeHook, readStdin } from '../core/live';
 
 const tty = process.stdout.isTTY && !process.env.NO_COLOR;
 const c = (code: string) => (s: string) => (tty ? `\x1b[${code}m${s}\x1b[0m` : s);
@@ -73,7 +74,8 @@ ${bold('Usage and handoff')}
   baton handoff [--from claude] [--reason ...] [--no-start]
                              write a handoff brief and start the other agent on it
 ${bold('Agent integration')}
-  baton setup [--dry-run]    register Baton's memory server with Claude Code and Codex
+  baton setup [--dry-run]    register Baton's memory server with Claude Code and Codex, and
+                             install the hook that brings Claude back in the same tab
   baton mcp                  run the MCP server on stdio (agents start this themselves)
 
 Add --json to projects, sessions, memory and usage for machine-readable output.`;
@@ -293,6 +295,17 @@ export async function main(argv: string[]): Promise<number> {
       for (const s of steps) console.log(`${s.done ? green('ok  ') : dim('--  ')}${s.agent.padEnd(7)} ${s.action}${s.note ? dim('  ' + s.note) : ''}`);
       return steps.every((s) => s.done || s.note === 'dry run') ? 0 : 1;
     }
+
+    case 'hook':
+      // Run by Claude Code on SessionStart/SessionEnd. Must stay silent and never fail the session.
+      if (rest[0] === 'claude') {
+        try {
+          handleClaudeHook(await readStdin());
+        } catch {
+          /* best effort */
+        }
+      }
+      return 0;
 
     case 'mcp':
       runMcpServer(typeof p.flags.project === 'string' ? p.flags.project : undefined);

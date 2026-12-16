@@ -187,6 +187,7 @@ export async function openSettings(ctx: Ctx) {
   const fontSize = num(s.fontSize, 8, 40);
   const restore = h('input', { type: 'checkbox', checked: s.restoreTabs });
   const logo = h('input', { type: 'checkbox', checked: s.showLogo !== false });
+  const inShell = h('input', { type: 'checkbox', checked: s.agentInShell !== false });
   const roots = h('textarea.input', { rows: 3, spellcheck: false, placeholder: 'One folder per line' });
   roots.value = s.projectRoots.join('\n');
 
@@ -207,6 +208,7 @@ export async function openSettings(ctx: Ctx) {
       fontSize: Number(fontSize.value) || s.fontSize,
       restoreTabs: restore.checked,
       showLogo: logo.checked,
+      agentInShell: inShell.checked,
       projectRoots: roots.value.split(/\r?\n/).map((x) => x.trim()).filter(Boolean),
     };
     try {
@@ -241,6 +243,7 @@ export async function openSettings(ctx: Ctx) {
         field('Font size', fontSize),
         h('label.check', null, restore, h('span', null, 'Reopen tabs (and resume their sessions) on start')),
         h('label.check', null, logo, h('span', null, 'Show the ghost logo in new tabs')),
+        h('label.check', null, inShell, h('span', null, 'Run agents inside your shell, so quitting one leaves you at the prompt')),
       ),
       h('div.group', null,
         h('h4', null, 'Projects'),

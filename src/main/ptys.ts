@@ -3,7 +3,9 @@ import path from 'node:path';
 import { claudeDir } from '../core/paths';
 import { listDirs } from '../core/util';
 import { LimitWatcher, type LimitMatch } from '../core/detect';
-import { agentArgv, displayCommand, newSessionId, spawnSpec, type LaunchRequest } from '../core/launch';
+import crypto from 'node:crypto';
+import { agentArgv, defaultShell, displayCommand, inShellSpec, newSessionId, spawnSpec, type LaunchRequest } from '../core/launch';
+import { readLive, removeLive, type LiveAgent } from '../core/live';
 import { listSessions } from '../core/sessions';
 import { loadSettings } from '../core/settings';
 import type { AgentKind, TabKind } from '../core/types';
@@ -23,6 +25,8 @@ export interface PtyEvents {
   exit(tabId: number, code: number): void;
   limit(tabId: number, match: LimitMatch): void;
   session(tabId: number, sessionId: string): void;
+  /** What Baton's Claude hook last said about the Claude session in this tab (null = none running). */
+  agent(tabId: number, live: { sessionId?: string; cwd?: string; args?: string[]; running: boolean }): void;
 }
 
 export interface TabSpec {
@@ -30,6 +34,8 @@ export interface TabSpec {
   cwd: string;
   resumeId?: string;
   prompt?: string;
+  /** Claude flags to start with (kept from the last run of this session). */
+  args?: string[];
 }
 
 interface Tab {
@@ -44,6 +50,11 @@ interface Tab {
   flushTimer: NodeJS.Timeout | null;
   discoverTimers: NodeJS.Timeout[];
   alive: boolean;
+  /** Claude flags kept for resume. */
+  args?: string[];
+  /** Per-run token the Claude hook uses to report back (env BATON_TAB_TOKEN). */
+  token: string;
+  liveAt: number;
 }
 
 /** Claude writes <config>/projects/<folder>/<id>.jsonl once the first message is sent. */
@@ -59,8 +70,36 @@ const MAX_BUFFER = 1 << 20;
 export class PtyManager {
   private tabs = new Map<number, Tab>();
   private nextId = 1;
+  private liveTimer: NodeJS.Timeout | null = null;
 
   constructor(private ev: PtyEvents) {}
+
+  /** Pick up what Baton's Claude hook wrote for each running tab. */
+  private pollLive() {
+    for (const tab of this.tabs.values()) {
+      if (!tab.alive) continue;
+      let live: LiveAgent | null = null;
+      try {
+        live = readLive(tab.token);
+      } catch {
+        live = null;
+      }
+      if (!live || live.at <= tab.liveAt) continue;
+      tab.liveAt = live.at;
+      if (live.event === 'start' && live.args) tab.args = live.args;
+      if (tab.kind === 'claude' && live.event === 'start' && live.sessionId && live.sessionId !== tab.sessionId) {
+        tab.sessionId = live.sessionId;
+        this.ev.session(tab.id, live.sessionId);
+      }
+      this.ev.agent(tab.id, { sessionId: live.sessionId, cwd: live.cwd, args: live.args ?? tab.args, running: live.event === 'start' });
+    }
+  }
+
+  private ensureLivePolling() {
+    if (this.liveTimer) return;
+    this.liveTimer = setInterval(() => this.pollLive(), 1500);
+    this.liveTimer.unref?.();
+  }
 
   has(tabId: number): boolean {
     return this.tabs.has(tabId);
@@ -90,8 +129,12 @@ export class PtyManager {
       flushTimer: null,
       discoverTimers: [],
       alive: false,
+      args: spec.kind === 'claude' ? spec.args : undefined,
+      token: '',
+      liveAt: 0,
     };
     this.tabs.set(tab.id, tab);
+    this.ensureLivePolling();
     const r = this.start(tab, { ...spec }, cols, rows);
     return { tabId: tab.id, ...r };
   }
@@ -102,12 +145,12 @@ export class PtyManager {
     if (!tab) return null;
     this.stopProcess(tab);
     tab.startedAt = Date.now();
-    return this.start(tab, { kind: tab.kind, cwd: tab.cwd, resumeId: tab.sessionId }, cols, rows);
+    return this.start(tab, { kind: tab.kind, cwd: tab.cwd, resumeId: tab.sessionId, args: tab.args }, cols, rows);
   }
 
   private start(tab: Tab, spec: TabSpec, cols: number, rows: number): { sessionId?: string; command: string; found: boolean } {
     const settings = loadSettings();
-    const req: LaunchRequest = { kind: spec.kind, cwd: spec.cwd, resumeId: spec.resumeId, prompt: spec.prompt };
+    const req: LaunchRequest = { kind: spec.kind, cwd: spec.cwd, resumeId: spec.resumeId, prompt: spec.prompt, sessionArgs: spec.kind === 'claude' ? spec.args : undefined };
     if (spec.kind === 'claude' && spec.resumeId && !claudeSessionExists(spec.resumeId)) {
       // Nothing was ever said in that session, so there is nothing to resume: start it fresh under the same id.
       req.resumeId = undefined;
@@ -119,7 +162,11 @@ export class PtyManager {
     if (spec.kind === 'codex' && !spec.resumeId) tab.sessionId = undefined;
     const argv = agentArgv(req, settings);
     const command = displayCommand(argv);
-    const sp = spawnSpec(argv);
+    let sp = spawnSpec(argv);
+    if (sp.found && spec.kind !== 'shell' && settings.agentInShell !== false) {
+      // Quitting the agent then leaves you at your shell's prompt in the same folder.
+      sp = inShellSpec(argv, defaultShell(settings)) || sp;
+    }
     if (!sp.found) {
       const what = spec.kind === 'shell' ? 'the shell' : AGENT_LABEL[spec.kind];
       const key = spec.kind === 'claude' ? 'claudeCommand' : spec.kind === 'codex' ? 'codexCommand' : 'shell';
@@ -141,6 +188,10 @@ export class PtyManager {
       env.BATON_TAB_KIND = spec.kind;
       env.COLORTERM = 'truecolor';
       env.TERM_PROGRAM = 'Baton';
+      if (tab.token) removeLive(tab.token);
+      tab.token = crypto.randomBytes(16).toString('hex');
+      tab.liveAt = 0;
+      env.BATON_TAB_TOKEN = tab.token;
       const proc = pty().spawn(sp.file, sp.args, {
         name: 'xterm-256color',
         cols: Math.max(2, cols | 0),
@@ -278,10 +329,13 @@ export class PtyManager {
     if (!t) return;
     this.stopProcess(t);
     if (t.flushTimer) clearTimeout(t.flushTimer);
+    if (t.token) removeLive(t.token);
     this.tabs.delete(tabId);
   }
 
   killAll() {
+    if (this.liveTimer) clearInterval(this.liveTimer);
+    this.liveTimer = null;
     for (const id of [...this.tabs.keys()]) this.kill(id);
   }
 }

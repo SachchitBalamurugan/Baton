@@ -2,6 +2,7 @@ import type {
   AgentKind,
   InitialState,
   LimitMatch,
+  LiveTabAgent,
   Project,
   SavedTab,
   SessionInfo,
@@ -41,6 +42,10 @@ interface Tab {
   usageBannerShown: boolean;
   status: Status;
   el: HTMLDivElement | null;
+  /** Claude flags kept for resume. */
+  args?: string[];
+  /** What Baton's Claude hook says is running in this tab (if the hook is installed). */
+  live?: LiveTabAgent;
 }
 type Status = 'starting' | 'working' | 'idle' | 'limit' | 'exited';
 
@@ -87,15 +92,27 @@ function projectName(p: string): string {
 
 function tabLabel(t: Tab): string {
   if (t.fixedTitle) return truncate(t.fixedTitle, 34);
-  return `${projectName(t.cwd)} · ${AGENT_SHORT[t.kind]}`;
+  const kind: TabKind = t.kind === 'shell' && t.live?.running ? 'claude' : t.kind;
+  return `${projectName(t.live?.running && t.live.cwd ? t.live.cwd : t.cwd)} · ${AGENT_SHORT[kind]}`;
 }
 
 function resumeCommand(kind: AgentKind, id: string): string {
   return kind === 'claude' ? `${S.settings.claudeCommand || 'claude'} --resume ${id}` : `${S.settings.codexCommand || 'codex'} resume ${id}`;
 }
 
+/** What to reopen for a tab: the Claude session running in it if there is one, else the tab as it started. */
+function savedTab(t: Tab): SavedTab {
+  const live = t.live;
+  if (live?.running && live.sessionId) {
+    return { kind: 'claude', cwd: live.cwd || t.cwd, sessionId: live.sessionId, title: t.fixedTitle, args: live.args };
+  }
+  // The hook saw Claude quit: what's left in the tab is the shell.
+  if (live && !live.running && t.kind === 'claude') return { kind: 'shell', cwd: live.cwd || t.cwd, title: t.fixedTitle };
+  return { kind: t.kind, cwd: t.cwd, sessionId: t.sessionId, title: t.fixedTitle, args: t.kind === 'claude' ? t.args : undefined };
+}
+
 function persistTabs() {
-  const tabs: SavedTab[] = S.tabs.map((t) => ({ kind: t.kind, cwd: t.cwd, sessionId: t.sessionId, title: t.fixedTitle }));
+  const tabs: SavedTab[] = S.tabs.map(savedTab);
   api().saveTabs(tabs);
 }
 
@@ -108,6 +125,7 @@ interface OpenOpts {
   prompt?: string;
   title?: string;
   activate?: boolean;
+  args?: string[];
 }
 
 async function openTab(o: OpenOpts): Promise<Tab | null> {
@@ -143,6 +161,7 @@ async function openTab(o: OpenOpts): Promise<Tab | null> {
     usageBannerShown: false,
     status: 'starting',
     el: null,
+    args: o.args,
   };
   tab.title = tabLabel(tab);
   S.tabs.push(tab);
@@ -155,7 +174,7 @@ async function openTab(o: OpenOpts): Promise<Tab | null> {
   renderTabs();
   if (S.settings.showLogo !== false) view.write(logoText(view.cols, LOGO_SUBTITLE[o.kind]));
   try {
-    const r = await api().spawn({ kind: o.kind, cwd: o.cwd, resumeId: o.resumeId, prompt: o.prompt, cols: view.cols, rows: view.rows });
+    const r = await api().spawn({ kind: o.kind, cwd: o.cwd, resumeId: o.resumeId, prompt: o.prompt, args: o.args, cols: view.cols, rows: view.rows });
     tab.id = r.tabId;
     tab.sessionId = r.sessionId || tab.sessionId;
     byId.set(r.tabId, tab);
@@ -935,6 +954,14 @@ async function boot() {
     persistTabs();
     if (t === S.active) renderStatus();
   });
+  api().onAgent((id, live) => {
+    const t = byId.get(id);
+    if (!t) return;
+    t.live = live;
+    if (live.args) t.args = live.args;
+    persistTabs();
+    renderTabs();
+  });
 
   buildSidebar();
   renderStatus();
@@ -951,7 +978,7 @@ async function boot() {
   if (restore.length) {
     for (let i = 0; i < restore.length; i++) {
       const r = restore[i];
-      await openTab({ kind: r.kind, cwd: r.cwd, resumeId: r.kind === 'shell' ? undefined : r.sessionId, title: r.title, activate: i === 0 });
+      await openTab({ kind: r.kind, cwd: r.cwd, resumeId: r.kind === 'shell' ? undefined : r.sessionId, title: r.title, args: r.args, activate: i === 0 });
     }
   } else if (S.init.smoke) {
     await smokeScene(S.init.smokeScene.split(',').filter(Boolean));
