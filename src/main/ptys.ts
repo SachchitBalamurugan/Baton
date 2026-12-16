@@ -1,7 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { claudeDir } from '../core/paths';
-import { listDirs } from '../core/util';
+import { claudeProjectDirs } from '../core/claude';
 import { LimitWatcher, type LimitMatch } from '../core/detect';
 import crypto from 'node:crypto';
 import { agentArgv, defaultShell, displayCommand, inShellSpec, newSessionId, spawnSpec, type LaunchRequest } from '../core/launch';
@@ -84,7 +83,7 @@ interface Tab {
 /** Claude writes <config>/projects/<folder>/<id>.jsonl once the first message is sent. */
 function claudeSessionExists(id: string): boolean {
   if (!/^[\w-]+$/.test(id)) return false;
-  return listDirs(path.join(claudeDir(), 'projects')).some((d) => fs.existsSync(path.join(d, `${id}.jsonl`)));
+  return claudeProjectDirs().some((d) => fs.existsSync(path.join(d, `${id}.jsonl`)));
 }
 
 const AGENT_LABEL: Record<AgentKind, string> = { claude: 'Claude Code', codex: 'Codex' };

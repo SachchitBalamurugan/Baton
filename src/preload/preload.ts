@@ -42,6 +42,9 @@ const api: BatonApi = {
   memoryLink: (project) => ipcRenderer.invoke('memory:link', project),
   memoryUnlink: (project) => ipcRenderer.invoke('memory:unlink', project),
 
+  setupScan: () => ipcRenderer.invoke('setup:scan'),
+  setupFinish: (choice) => ipcRenderer.invoke('setup:finish', choice),
+
   getSettings: () => ipcRenderer.invoke('settings:get'),
   saveSettings: (patch) => ipcRenderer.invoke('settings:save', patch),
   openSettingsFile: () => ipcRenderer.invoke('settings:open'),

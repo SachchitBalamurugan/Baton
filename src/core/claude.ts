@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { claudeDir } from './paths';
+import { claudeRoots } from './paths';
 import { listDirs, listFiles, parseJsonl, readHeadTail, readText, truncate } from './util';
 import type { SessionInfo, Transcript, Turn } from './types';
 import { matchLimit } from './detect';
@@ -81,17 +81,39 @@ export function readClaudeSession(file: string): SessionInfo | null {
   return info;
 }
 
-/** Every Claude Code session on this machine (top-level transcripts only, not subagent files). */
-export function listClaudeSessions(): SessionInfo[] {
-  const root = path.join(claudeDir(), 'projects');
+/** Transcript folders (<root>/projects/<folder>) across every Claude config folder, or one root. */
+export function claudeProjectDirs(roots: string[] = claudeRoots()): string[] {
+  return roots.flatMap((r) => listDirs(path.join(r, 'projects')));
+}
+
+/** Top-level sessions under one Claude config folder (subagent files skipped). */
+export function listClaudeSessionsIn(root: string): SessionInfo[] {
   const out: SessionInfo[] = [];
-  for (const dir of listDirs(root)) {
+  for (const dir of claudeProjectDirs([root])) {
     for (const f of listFiles(dir, (n) => n.endsWith('.jsonl') && !n.startsWith('agent-'))) {
       const s = readClaudeSession(f);
       if (s) out.push(s);
     }
   }
   return out;
+}
+
+/** Keep one session per id: the copy updated last. */
+export function dedupeSessions(list: SessionInfo[]): SessionInfo[] {
+  const byId = new Map<string, SessionInfo>();
+  for (const s of list) {
+    const prev = byId.get(s.id);
+    if (!prev || s.updatedAt > prev.updatedAt) byId.set(s.id, s);
+  }
+  return [...byId.values()];
+}
+
+/**
+ * Every Claude Code session on this machine (top-level transcripts only, not subagent files),
+ * from every Claude config folder. A session copied into two folders shows once.
+ */
+export function listClaudeSessions(): SessionInfo[] {
+  return dedupeSessions(claudeRoots().flatMap(listClaudeSessionsIn));
 }
 
 const EDIT_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);

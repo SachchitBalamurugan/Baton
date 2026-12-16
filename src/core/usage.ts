@@ -1,11 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { claudeDir } from './paths';
-import { claudeText, claudeUsageEvents, readClaudeSession } from './claude';
+import { claudeProjectDirs, claudeText, claudeUsageEvents, readClaudeSession } from './claude';
 import { codexUsageEvents, latestCodexRateLimits, listCodexRolloutFiles, readCodexSession } from './codex';
 import { matchLimit } from './detect';
 import { loadSettings, loadState, saveState, type Settings, type State } from './settings';
-import { listDirs, listFiles, readText } from './util';
+import { listFiles, readText } from './util';
 import { projectKey } from './paths';
 import type { AgentKind, SessionInfo } from './types';
 
@@ -79,7 +78,7 @@ export function activeBlock(events: { ts: number; tokens: number }[], now = Date
 
 function recentClaudeFiles(since: number): string[] {
   const out: string[] = [];
-  for (const dir of listDirs(path.join(claudeDir(), 'projects'))) {
+  for (const dir of claudeProjectDirs()) {
     for (const f of listFiles(dir, (n) => n.endsWith('.jsonl'))) {
       try {
         if (fs.statSync(f).mtimeMs >= since) out.push(f);
@@ -285,7 +284,7 @@ export function usageHistory(opts: { days?: number; now?: number; top?: number }
 
   // Claude: every transcript touched since the first day, subagent files included.
   const claudeFiles: string[] = [];
-  for (const dir of listDirs(path.join(claudeDir(), 'projects'))) claudeFiles.push(...listFiles(dir, (n) => n.endsWith('.jsonl')));
+  for (const dir of claudeProjectDirs()) claudeFiles.push(...listFiles(dir, (n) => n.endsWith('.jsonl')));
   // Each file is parsed once per change; messages repeated in another file (a resumed session) count once.
   const seen = new Set<string>();
   const claudeByFile = filesSince(claudeFiles, since).map((x) => ({

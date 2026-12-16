@@ -89,6 +89,8 @@ export interface State {
   claudeLimitSamples: { at: number; tokens: number }[];
   /** Tabs open at last exit, for restore. */
   tabs: SavedTab[];
+  /** The first-run setup screen was finished or skipped. */
+  setupDone?: boolean;
 }
 
 /** One terminal pane: what to start in it, and the session to resume. */
