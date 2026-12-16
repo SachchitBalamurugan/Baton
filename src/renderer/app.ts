@@ -13,8 +13,20 @@ import type {
 import { openPalette, openSettings, renderMemory, toggleMemory, memoryOpen, type Action, type Ctx } from './panels';
 import { TermView } from './term';
 import { anyModalOpen, confirmDialog, toast } from './ui';
-import { AGENT_BADGE, AGENT_NAME, AGENT_SHORT, api, baseName, clear, fmtAgo, h, sameDir, setHome, shortPath, truncate } from './util';
+import { AGENT_NAME, AGENT_SHORT, api, baseName, clear, fmtAgo, h, sameDir, setHome, shortPath, truncate } from './util';
 import { logoText } from './logo';
+import { icon } from './icons';
+import {
+  SIDEBAR_VIEWS,
+  UsageView,
+  agentHead,
+  agentIcon,
+  fmtPercent,
+  renderAgentList,
+  sessionRow as viewSessionRow,
+  type SidebarView,
+  type ViewHost,
+} from './sidebar-views';
 
 const LOGO_SUBTITLE: Record<TabKind, string> = {
   claude: 'Claude Code, with shared memory and handoff to Codex',
@@ -62,7 +74,7 @@ const S = {
   searchSessions: [] as SessionInfo[],
   usage: null as UsagePayload | null,
   sidebarHidden: localStorage.getItem('sidebarHidden') === '1',
-  sidebarWidth: Number(localStorage.getItem('sidebarWidth')) || 300,
+  sidebarWidth: Number(localStorage.getItem('sidebarWidth')) || 340,
 };
 let nextKey = 1;
 const byId = new Map<number, Tab>();
@@ -493,6 +505,42 @@ function maybeUsageBanner() {
 
 // ---------------------------------------------------------------- sidebar
 
+type ProjectFilter = 'all' | 'claude' | 'codex' | 'pinned';
+const FILTERS: [ProjectFilter, string][] = [
+  ['all', 'All'],
+  ['claude', 'Claude'],
+  ['codex', 'Codex'],
+  ['pinned', 'Pinned'],
+];
+
+function savedView(): SidebarView {
+  const v = localStorage.getItem('sidebarView') as SidebarView | null;
+  return v && SIDEBAR_VIEWS.includes(v) ? v : 'projects';
+}
+function savedFilter(): ProjectFilter {
+  const f = localStorage.getItem('projectFilter') as ProjectFilter | null;
+  return f && FILTERS.some(([k]) => k === f) ? f : 'all';
+}
+
+const SB = {
+  view: savedView(),
+  filter: savedFilter(),
+  agentSessions: { claude: null, codex: null } as Record<AgentKind, SessionInfo[] | null>,
+};
+
+async function loadViewData() {
+  const v = SB.view;
+  if (v === 'claude' || v === 'codex') {
+    try {
+      SB.agentSessions[v] = await api().listSessions({ agent: v, limit: 300 });
+    } catch (e) {
+      console.warn('sessions failed', e);
+    }
+  } else if (v === 'usage') {
+    await usageView?.refreshHistory();
+  }
+}
+
 async function refreshSidebar() {
   try {
     S.projects = await api().listProjects();
@@ -502,7 +550,8 @@ async function refreshSidebar() {
         S.sessionsByProject.set(p, await api().listSessions({ project: p, limit: 40 }));
       }),
     );
-    S.searchSessions = S.search ? await api().listSessions({ search: S.search, limit: 30 }) : [];
+    S.searchSessions = S.search && SB.view === 'projects' ? await api().listSessions({ search: S.search, limit: 30 }) : [];
+    await loadViewData();
   } catch (e) {
     console.warn('refresh failed', e);
   }
@@ -513,13 +562,46 @@ async function refreshSidebar() {
 
 let searchInput: HTMLInputElement;
 let sbList: HTMLDivElement;
+let sbHead: HTMLDivElement;
+let sbSearch: HTMLDivElement;
+let rail: HTMLElement;
+let usageView: UsageView | null = null;
+
+const viewHost: ViewHost = {
+  usage: () => S.usage,
+  settings: () => S.settings,
+  applySettings: (s) => ctx.applySettings(s),
+  currentProject,
+  projectName,
+  newTab: (kind, cwd) => openTab({ kind, cwd }),
+  resumeSession: (s) => resumeSession(s),
+  resumeLast: (p) => resumeLast(p),
+  isOpen: (id) => S.tabs.some((t) => t.sessionId === id),
+  showView: (v) => setView(v),
+};
+
+const SEARCH_HINT: Record<SidebarView, string> = {
+  projects: 'Search projects and sessions',
+  claude: 'Search Claude sessions',
+  codex: 'Search Codex sessions',
+  usage: '',
+};
+
+function railButton(view: SidebarView | 'settings', ic: string, label: string, title: string, onclick: () => void, kind = ''): HTMLElement {
+  return h('button.rail-btn', { class: kind ? `kind-${kind}` : '', 'data-view': view, title, 'aria-label': label, onclick },
+    icon(ic, 20),
+    h('span.rail-label', null, label),
+    kind ? h('span.rail-meter', null, h('span')) : null,
+  );
+}
 
 function buildSidebar() {
-  searchInput = h('input.sb-search', { placeholder: 'Search projects and sessions', spellcheck: false, type: 'search' });
+  searchInput = h('input.sb-search', { placeholder: SEARCH_HINT[SB.view], spellcheck: false, type: 'search' });
   let t = 0;
   searchInput.addEventListener('input', () => {
     S.search = searchInput.value.trim();
     renderSidebar();
+    if (SB.view !== 'projects') return;
     clearTimeout(t);
     t = window.setTimeout(async () => {
       S.searchSessions = S.search ? await api().listSessions({ search: S.search, limit: 30 }) : [];
@@ -534,22 +616,27 @@ function buildSidebar() {
       S.active?.view.focus();
     }
   });
-  sbList = h('div.sb-list');
-  el.sidebar.append(
-    h('div.sb-head', null,
-      h('div.brand', null, h('span.brand-mark'), 'Baton'),
-      h('button.btn.btn-small', { title: 'Add any folder as a pinned project', onclick: openFolder }, 'Open folder…'),
-    ),
-    h('div.sb-searchwrap', null, searchInput),
-    sbList,
+  rail = h('nav.rail', { 'aria-label': 'Sidebar views' },
+    h('button.rail-btn.rail-brand', { title: 'Baton: show projects', 'aria-label': 'Baton', onclick: () => setView('projects') }, icon('ghost', 26), h('span.rail-label', null, 'Baton')),
+    h('div.rail-sep'),
+    railButton('projects', 'projects', 'Projects', 'Projects', () => setView('projects')),
+    railButton('claude', 'claude', 'Claude', 'Claude Code sessions and usage', () => setView('claude'), 'claude'),
+    railButton('codex', 'codex', 'Codex', 'Codex sessions and usage', () => setView('codex'), 'codex'),
+    railButton('usage', 'usage', 'Usage', 'Usage, history and handoff', () => setView('usage')),
+    h('div.rail-spacer'),
+    railButton('settings', 'settings', 'Settings', 'Settings (Ctrl+,)', () => openSettings(ctx)),
   );
+  sbHead = h('div.sb-head');
+  sbSearch = h('div.sb-searchwrap', null, searchInput);
+  sbList = h('div.sb-list');
+  el.sidebar.append(rail, h('div.sb-panel', null, sbHead, sbSearch, sbList));
   // Drag to resize.
   el.resizer.addEventListener('mousedown', (e) => {
     e.preventDefault();
     const startX = e.clientX;
     const startW = S.sidebarWidth;
     const move = (ev: MouseEvent) => {
-      S.sidebarWidth = Math.min(560, Math.max(200, startW + ev.clientX - startX));
+      S.sidebarWidth = Math.min(620, Math.max(260, startW + ev.clientX - startX));
       applySidebar();
     };
     const up = () => {
@@ -566,7 +653,7 @@ function buildSidebar() {
 }
 
 function applySidebar() {
-  document.documentElement.style.setProperty('--sidebar-w', `${S.sidebarWidth}px`);
+  document.documentElement.style.setProperty('--sidebar-w', `${Math.max(260, S.sidebarWidth)}px`);
   document.body.classList.toggle('sidebar-hidden', S.sidebarHidden);
 }
 
@@ -574,7 +661,23 @@ function toggleSidebar() {
   S.sidebarHidden = !S.sidebarHidden;
   localStorage.setItem('sidebarHidden', S.sidebarHidden ? '1' : '0');
   applySidebar();
-  if (!S.sidebarHidden) searchInput.focus();
+  if (!S.sidebarHidden && SB.view !== 'usage') searchInput.focus();
+}
+
+/** Switch the sidebar to a view (and show the sidebar if it was hidden). */
+function setView(v: SidebarView) {
+  const changed = v !== SB.view;
+  SB.view = v;
+  localStorage.setItem('sidebarView', v);
+  if (S.sidebarHidden) toggleSidebar();
+  if (changed) {
+    searchInput.value = '';
+    S.search = '';
+    S.searchSessions = [];
+    sbList.scrollTop = 0;
+  }
+  renderSidebar();
+  loadViewData().then(renderSidebar);
 }
 
 async function openFolder() {
@@ -582,6 +685,7 @@ async function openFolder() {
   if (!p) return;
   S.selected = p;
   S.expanded.add(p);
+  if (SB.view !== 'projects') setView('projects');
   await refreshSidebar();
   toast(`Pinned ${shortPath(p)}`, { tone: 'ok', ms: 2500 });
 }
@@ -600,42 +704,117 @@ async function selectProject(p: string, toggle = true) {
   if (memoryOpen()) renderMemory(ctx);
 }
 
+/** Resume the newest session (either agent) in a project. */
+async function resumeLast(p: string) {
+  try {
+    const [s] = await api().listSessions({ project: p, limit: 1 });
+    if (!s) return toast(`No sessions in ${baseName(p)} yet.`);
+    resumeSession(s);
+  } catch (e) {
+    toast(`Couldn't resume: ${errMsg(e)}`, { tone: 'error' });
+  }
+}
+
 function sessionRow(s: SessionInfo, showProject = false): HTMLElement {
-  const open = S.tabs.some((t) => t.sessionId === s.id);
-  return h(
-    'div.sess',
-    {
-      class: open ? 'open' : '',
-      title: `${s.title}\n${AGENT_NAME[s.agent]} session ${s.id}\n${s.cwd}${s.model ? `\nModel: ${s.model}` : ''}\nClick to ${open ? 'show its tab' : 'resume in a new tab'}`,
-      onclick: () => resumeSession(s),
-    },
-    h('span.badge', { class: `kind-${s.agent}` }, AGENT_BADGE[s.agent]),
-    h('span.sess-title', null, s.title || '(untitled)'),
-    h(
-      'span.sess-meta',
-      null,
-      showProject ? `${baseName(s.cwd)} · ` : '',
-      fmtAgo(s.updatedAt),
-      s.gitBranch ? h('span.branch', null, s.gitBranch) : null,
-    ),
-  );
+  return viewSessionRow(s, { open: S.tabs.some((t) => t.sessionId === s.id), showProject, onClick: () => resumeSession(s) });
+}
+
+function renderRail() {
+  for (const b of rail.querySelectorAll<HTMLElement>('.rail-btn[data-view]')) {
+    const on = b.dataset.view === SB.view;
+    b.classList.toggle('on', on);
+    if (b.dataset.view !== 'settings') b.setAttribute('aria-pressed', String(on));
+  }
+  for (const agent of ['claude', 'codex'] as const) {
+    const b = rail.querySelector<HTMLElement>(`.rail-btn[data-view="${agent}"]`);
+    const u = S.usage?.[agent];
+    if (!b) continue;
+    const fill = b.querySelector<HTMLElement>('.rail-meter > span')!;
+    fill.style.width = `${u?.percent == null ? 0 : Math.min(100, Math.max(4, u.percent))}%`;
+    b.classList.toggle('hot', !!S.usage?.offer[agent]);
+    b.title = `${AGENT_NAME[agent]} sessions and usage${u?.percent != null ? `\n${fmtPercent(u)} of the 5h window used` : ''}`;
+  }
 }
 
 function renderSidebar() {
   if (!sbList) return;
+  renderRail();
+  const view = SB.view;
+  document.body.dataset.sbView = view;
+  searchInput.placeholder = SEARCH_HINT[view];
+  sbSearch.classList.toggle('hidden', view === 'usage');
   const scroll = sbList.scrollTop;
+  clear(sbHead);
+  sbHead.className = `sb-head${view === 'claude' || view === 'codex' ? ' agent' : ''}`;
+  if (view === 'usage') {
+    sbHead.append(
+      h('div.sb-title', null, icon('usage', 18), 'Usage'),
+      h('button.btn.btn-small', { title: 'Read usage again', onclick: () => (api().usage().then(onUsage, () => undefined), usageView?.refreshHistory()) }, 'Refresh'),
+    );
+    if (!usageView) usageView = new UsageView(viewHost);
+    else usageView.syncForm();
+    if (sbList.firstChild !== usageView.el || sbList.childNodes.length !== 1) {
+      clear(sbList);
+      sbList.append(usageView.el);
+    }
+    usageView.renderCards();
+    return;
+  }
   clear(sbList);
+  if (view === 'claude' || view === 'codex') {
+    const list = SB.agentSessions[view];
+    sbHead.append(agentHead(view, viewHost, list ? list.length : null));
+    renderAgentList(sbList, view, list, S.search, viewHost);
+    sbList.scrollTop = scroll;
+    return;
+  }
+  renderProjects(scroll);
+}
+
+function renderProjects(scroll: number) {
+  sbHead.append(
+    h('div.sb-title', null, icon('projects', 18), 'Projects', h('span.count', null, String(S.projects.length))),
+    h('button.btn.btn-small', { title: 'Add any folder as a pinned project', onclick: openFolder }, 'Open folder…'),
+  );
   const q = S.search.toLowerCase();
-  const projects = q ? S.projects.filter((p) => `${p.name} ${p.path}`.toLowerCase().includes(q)) : S.projects;
-  sbList.append(h('div.sb-section', null, 'Projects', h('span.count', null, String(projects.length))));
+  const matchesFilter = (p: Project, f: ProjectFilter) =>
+    f === 'all' || (f === 'claude' ? p.claudeSessions > 0 : f === 'codex' ? p.codexSessions > 0 : p.pinned);
+  const searched = q ? S.projects.filter((p) => `${p.name} ${p.path}`.toLowerCase().includes(q)) : S.projects;
+  const projects = searched
+    .filter((p) => matchesFilter(p, SB.filter))
+    .sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.lastActive - a.lastActive || a.name.localeCompare(b.name));
+  const chips = h('div.filters', { role: 'radiogroup', 'aria-label': 'Filter projects' },
+    ...FILTERS.map(([f, label]) =>
+      h('button.fchip', {
+        class: `${SB.filter === f ? 'on' : ''} f-${f}`,
+        role: 'radio',
+        'aria-checked': String(SB.filter === f),
+        onclick: () => {
+          SB.filter = f;
+          localStorage.setItem('projectFilter', f);
+          renderSidebar();
+        },
+      },
+      f === 'claude' || f === 'codex' ? agentIcon(f, 12) : null,
+      label,
+      h('span.fcount', null, String(searched.filter((p) => matchesFilter(p, f)).length))),
+    ),
+  );
+  sbList.append(chips);
+  sbList.append(h('div.sb-section', null, q || SB.filter !== 'all' ? 'Matching projects' : 'Recent projects', h('span.count', null, String(projects.length))));
   if (!projects.length) {
     sbList.append(
-      h('div.sb-empty', null, q ? 'No projects match.' : 'No projects yet. Run Claude Code or Codex in a folder, or use Open folder… to add one.'),
+      h('div.sb-empty', null,
+        q ? 'No projects match.'
+          : SB.filter === 'pinned' ? 'Nothing pinned yet. Pin a project to keep it at the top.'
+          : SB.filter !== 'all' ? `No ${AGENT_SHORT[SB.filter]} projects yet.`
+          : 'No projects yet. Run Claude Code or Codex in a folder, or use Open folder… to add one.'),
     );
   }
   for (const p of projects) {
     const selected = S.selected != null && sameDir(S.selected, p.path);
     const expanded = S.expanded.has(p.path);
+    const hasSessions = p.claudeSessions + p.codexSessions > 0;
     const act = (label: string, title: string, fn: () => void, cls = '') =>
       h(`button.chip${cls ? '.' + cls : ''}` as 'button', {
         title,
@@ -655,10 +834,18 @@ function renderSidebar() {
       ),
       h('div.proj-path', { title: p.path }, shortPath(p.path)),
       h('div.proj-meta', null,
-        h('span.kind-claude-text', null, `Claude ${p.claudeSessions}`),
-        ' · ',
-        h('span.kind-codex-text', null, `Codex ${p.codexSessions}`),
-        p.exists ? null : h('span.warn-text', null, ' · folder missing'),
+        h('span.ac.kind-claude-text', { title: `${p.claudeSessions} Claude Code session${p.claudeSessions === 1 ? '' : 's'}` }, agentIcon('claude', 13), `Claude ${p.claudeSessions}`),
+        h('span.ac.kind-codex-text', { title: `${p.codexSessions} Codex session${p.codexSessions === 1 ? '' : 's'}` }, agentIcon('codex', 13), `Codex ${p.codexSessions}`),
+        p.exists ? null : h('span.warn-text', null, 'folder missing'),
+        hasSessions
+          ? h('button.chip.resume-chip', {
+              title: 'Resume the newest session in this project',
+              onclick: (e: MouseEvent) => {
+                e.stopPropagation();
+                resumeLast(p.path);
+              },
+            }, icon('play', 10), 'Resume last')
+          : null,
       ),
       h('div.proj-actions', null,
         act('+ Claude', 'New Claude Code tab here', () => openTab({ kind: 'claude', cwd: p.path }), 'kind-claude'),
@@ -746,7 +933,7 @@ async function renderWelcome() {
           recent.length
             ? h('div.recent-list', null, ...recent.map((s) =>
                 h('div.recent-row', null,
-                  h('span.badge', { class: `kind-${s.agent}` }, AGENT_BADGE[s.agent]),
+                  agentIcon(s.agent, 16),
                   h('div.recent-main', null,
                     h('div.recent-title', { title: s.title }, s.title || '(untitled)'),
                     h('div.recent-meta', null, `${baseName(s.cwd)} · ${fmtAgo(s.updatedAt)}${s.gitBranch ? ` · ${s.gitBranch}` : ''}`),
@@ -770,7 +957,7 @@ async function renderWelcome() {
 let usageEls: { claude: HTMLElement; codex: HTMLElement } | null = null;
 
 function meter(agent: AgentKind): HTMLElement {
-  return h('div.meter', { class: `kind-${agent}` }, h('span.meter-label', null, `${AGENT_SHORT[agent]} …`), h('span.meter-bar', null, h('span.meter-fill')));
+  return h('button.meter', { class: `kind-${agent}`, onclick: () => setView('usage') }, h('span.meter-label', null, `${AGENT_SHORT[agent]} …`), h('span.meter-bar', null, h('span.meter-fill')));
 }
 
 function renderStatus() {
@@ -826,13 +1013,18 @@ function renderUsage() {
     (node.querySelector('.meter-label') as HTMLElement).textContent = u.summary;
     (node.querySelector('.meter-fill') as HTMLElement).style.width = `${pct == null ? 0 : Math.min(100, Math.max(2, pct))}%`;
     const reset = u.resetsAt ? `\nResets ${new Date(u.resetsAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}` : '';
-    node.title = `${u.summary}${reset}\n${u.detail}\n${u.exact ? 'Exact: reported by the agent.' : 'Estimated by Baton.'}`;
+    node.title = `${u.summary}${reset}\n${u.detail}\n${u.exact ? 'Exact: reported by the agent.' : 'Estimated by Baton.'}\nClick for usage details.`;
   }
 }
 
 function onUsage(u: UsagePayload) {
   S.usage = u;
   renderUsage();
+  if (rail) renderRail();
+  if (SB.view === 'usage' && usageView) {
+    usageView.renderCards();
+    usageView.refreshHistory();
+  } else if (SB.view === 'claude' || SB.view === 'codex') renderSidebar();
   maybeUsageBanner();
 }
 
@@ -863,6 +1055,10 @@ const ACTIONS: Action[] = [
   { id: 'settings-json', label: 'Open settings.json', keys: '', run: () => api().openSettingsFile() },
   { id: 'open-folder', label: 'Open folder…', keys: '', run: () => openFolder() },
   { id: 'sidebar', label: 'Toggle sidebar', keys: 'Ctrl+Shift+B', run: () => toggleSidebar() },
+  { id: 'view-projects', label: 'Show projects', keys: '', run: () => setView('projects') },
+  { id: 'view-claude', label: 'Show Claude sessions', keys: '', run: () => setView('claude') },
+  { id: 'view-codex', label: 'Show Codex sessions', keys: '', run: () => setView('codex') },
+  { id: 'view-usage', label: 'Show usage and handoff settings', keys: '', run: () => setView('usage') },
   { id: 'find', label: 'Find in terminal', keys: 'Ctrl+Shift+F', run: () => S.active?.view.openFind() },
   { id: 'close-tab', label: 'Close tab', keys: 'Ctrl+Shift+W', run: () => closeTab(S.active) },
   { id: 'restart-tab', label: 'Restart tab', keys: '', run: () => S.active && (S.active.exited ? restartTab(S.active) : toast('The tab is still running.')) },
@@ -996,6 +1192,9 @@ async function boot() {
 /** Stages UI states for the headless smoke test (BATON_SMOKE=1). */
 async function smokeScene(scenes: string[]) {
   const cwd = S.selected || S.init.home;
+  const view = scenes.find((x) => x.startsWith('view-'))?.slice(5) as SidebarView | undefined;
+  if (view && SIDEBAR_VIEWS.includes(view)) setView(view);
+  if (scenes.includes('sidebar-end')) setTimeout(() => (sbList.scrollTop = sbList.scrollHeight), 2500);
   if (scenes.includes('welcome')) {
     renderWelcome();
     return;

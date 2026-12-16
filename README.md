@@ -11,7 +11,8 @@ Baton is a desktop app (Electron, xterm.js, ConPTY through node-pty) plus a `bat
 - **Go to anything and commands.** Ctrl+Shift+O searches projects and sessions. Ctrl+Shift+P runs commands.
 - **Tab status.** Each tab shows starting, working, idle, limit or exited.
 - **Shared memory.** One Markdown file per project (`.baton/memory.md`) and one global file (`~/.baton/memory/global.md`). Both agents can read and add to it through Baton's MCP server, and `baton memory link` adds a short block to `CLAUDE.md` and `AGENTS.md` so each agent loads it at startup.
-- **Usage meters.** The status bar shows how much of each agent's usage window is gone.
+- **Usage meters.** The status bar shows how much of each agent's usage window is gone. Click a meter to open the Usage view.
+- **Sidebar views.** A rail on the left switches between Projects (filter by All, Claude, Codex or Pinned, with a one-click Resume last per project), Claude and Codex (every past session of that agent across all projects, grouped by Today, Yesterday, This week and Older), and Usage (each agent's window, reset time and weekly use, tokens per day for the last 14 days, the projects and sessions that used the most this window, and the handoff settings). The agent icons are Baton's own drawings, not the official logos.
 - **Handoff.** When an agent hits its limit (or gets close), Baton offers to hand off. A handoff writes a brief to `.baton/handoffs/` with the original task, where the work stopped, the recent conversation, the files changed, the git state and the shared memory, then opens the other agent in the same folder with a prompt to read that brief and continue. Set the handoff to ask, automatic or off in Settings.
 
 ## What is detected and what is estimated

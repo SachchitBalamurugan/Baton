@@ -234,18 +234,28 @@ function dayKey(d: Date): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
-function filesSince(files: string[], since: number): { f: string; m: number }[] {
-  const out: { f: string; m: number }[] = [];
+function filesSince(files: string[], since: number): { f: string; m: number; size: number }[] {
+  const out: { f: string; m: number; size: number }[] = [];
   for (const f of files) {
     try {
-      const m = fs.statSync(f).mtimeMs;
-      if (m >= since) out.push({ f, m });
+      const st = fs.statSync(f);
+      if (st.mtimeMs >= since) out.push({ f, m: st.mtimeMs, size: st.size });
     } catch {
       /* gone */
     }
   }
   // Oldest first, so messages a resumed session repeats count for the session that made them.
   return out.sort((a, b) => a.m - b.m);
+}
+
+const eventCache = new Map<string, { key: string; events: { ts: number; tokens: number; key?: string }[] }>();
+function cachedEvents(x: { f: string; m: number; size: number }, read: (f: string) => { ts: number; tokens: number; key?: string }[]) {
+  const key = `${x.size}:${x.m}`;
+  const hit = eventCache.get(x.f);
+  if (hit && hit.key === key) return hit.events;
+  const events = read(x.f);
+  eventCache.set(x.f, { key, events });
+  return events;
 }
 
 /**
@@ -276,8 +286,17 @@ export function usageHistory(opts: { days?: number; now?: number; top?: number }
   // Claude: every transcript touched since the first day, subagent files included.
   const claudeFiles: string[] = [];
   for (const dir of listDirs(path.join(claudeDir(), 'projects'))) claudeFiles.push(...listFiles(dir, (n) => n.endsWith('.jsonl')));
+  // Each file is parsed once per change; messages repeated in another file (a resumed session) count once.
   const seen = new Set<string>();
-  const claudeByFile = filesSince(claudeFiles, since).map(({ f }) => ({ f, events: claudeUsageEvents(f, seen) }));
+  const claudeByFile = filesSince(claudeFiles, since).map((x) => ({
+    f: x.f,
+    events: cachedEvents(x, claudeUsageEvents).filter((e) => {
+      if (!e.key) return true;
+      if (seen.has(e.key)) return false;
+      seen.add(e.key);
+      return true;
+    }),
+  }));
   const claudeBlock = activeBlock(claudeByFile.flatMap((x) => x.events), now);
 
   // Codex: its 5-hour window is the one it reported, else the last 5 hours.
@@ -285,7 +304,7 @@ export function usageHistory(opts: { days?: number; now?: number; top?: number }
   const p = rl?.primary;
   const codexEnd = p?.resetsAt && p.resetsAt > now ? p.resetsAt : now;
   const codexStart = codexEnd === now ? now - WINDOW : codexEnd - (p?.windowMinutes ? p.windowMinutes * 60000 : WINDOW);
-  const codexByFile = filesSince(listCodexRolloutFiles(), since).map(({ f }) => ({ f, events: codexUsageEvents(f) }));
+  const codexByFile = filesSince(listCodexRolloutFiles(), since).map((x) => ({ f: x.f, events: cachedEvents(x, codexUsageEvents) }));
 
   const sessions = new Map<string, UsageTopSession>();
   const projects = new Map<string, UsageTopProject>();
