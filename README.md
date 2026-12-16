@@ -1,12 +1,37 @@
 <p align="center"><img src="assets/ghost.svg" width="460" alt="Baton's ASCII ghost twirling inside a ring of characters"></p>
 
-# Baton: a multi-agent terminal for Claude Code and Codex on Windows
+<h1 align="center">Baton</h1>
 
-Run Claude Code and Codex side by side, resume any past session in one click, share one memory between them, and hand the work to the other agent when one runs out of usage.
+<p align="center">
+  <!-- tagline: edit this line to change it -->
+  <b>Fast, multi-agent terminal for running Claude Code and Codex side by side on Windows.</b>
+  <br>
+  Hit your Claude limit? Baton hands the session to Codex and keeps going.
+</p>
 
-Baton is a desktop app (Electron, xterm.js, ConPTY through node-pty) plus a `baton` command line tool. It also runs on macOS and Linux, but Windows is the target.
+<p align="center">
+  <a href="#what-it-does">About</a>
+  ·
+  <a href="#install-and-run-on-windows">Download</a>
+  ·
+  <a href="#first-run">First run</a>
+  ·
+  <a href="#keyboard">Keyboard</a>
+  ·
+  <a href="#develop">Develop</a>
+</p>
+
+---
+
+Open any project, resume any Claude Code or Codex session in one click, split them side by side, and keep one shared memory both agents can read. When one agent runs out of usage, Baton writes a handoff brief and opens the other agent on it, in the same folder, so the work keeps going. It's a desktop app (Electron, xterm.js, ConPTY through node-pty) plus a `baton` command line tool. It also runs on macOS and Linux, but Windows is the target.
 
 ## Screenshots
+
+![First-run screen listing the Claude Code and Codex sessions Baton found, with Resume last per project](screenshots/first-run.png)
+*First run: Baton finds every Claude Code and Codex session already on your computer and lists the projects, ready to resume.*
+
+![One tab split into three panes](screenshots/split-panes.png)
+*Split panes: put Claude Code and Codex side by side in one tab (Ctrl+Shift+A opens the other agent beside the one you're in).*
 
 ![Projects view with Claude and Codex sessions per project, and a handoff offer after Claude hit its limit](screenshots/projects.png)
 *Projects: every folder your agents worked in, with a one-click Resume last. Here Claude hit its limit and Baton offers to hand off to Codex.*
@@ -31,7 +56,7 @@ These are from Baton's test mode with made-up projects.
 - **Sidebar views.** A rail on the left switches between Projects (filter by All, Claude, Codex or Pinned, with a one-click Resume last per project), Claude and Codex (every past session of that agent across all projects, grouped by Today, Yesterday, This week and Older), and Usage (each agent's window, reset time and weekly use, tokens per day for the last 14 days, the projects and sessions that used the most this window, and the handoff settings). The agent icons are Baton's own drawings, not the official logos.
 - **Fast terminal, ideas from Ghostty.** Tabs draw on the GPU with WebGL and fall back to the DOM renderer if the GPU drops out. Only recently shown tabs keep a GPU renderer, so a pile of agent tabs doesn't run out of WebGL contexts. Keystroke echo goes out the moment it arrives while big output is batched, and the shell is paused if the window falls behind. Resizing the window sends one size every 25 ms instead of one per pixel, so Claude Code and Codex don't redraw on every step of a drag. Unicode 11 widths keep emoji and spinners lined up.
 - **Small things that help.** Ctrl+= and Ctrl+- zoom the text in a tab. A global hotkey (Control+Alt+\` by default, change it in Settings) brings Baton up from anywhere and sends it away again. Programs that report progress with OSC 9;4 get a bar on their tab and on the taskbar button. Clickable OSC 8 links and OSC 52 copy work too.
-- **Handoff.** When an agent hits its limit (or gets close), Baton offers to hand off. A handoff writes a brief to `.baton/handoffs/` with the original task, where the work stopped, the recent conversation, the files changed, the git state and the shared memory, then opens the other agent in the same folder with a prompt to read that brief and continue. Set the handoff to ask, automatic or off in Settings.
+- **Handoff.** When an agent hits its limit (or gets close), Baton offers to hand off. A handoff writes a brief to `.baton/handoffs/` with the original task, where the work stopped, the recent conversation, the files changed, the git state and the shared memory, then opens the other agent in the same folder with a prompt to read that brief and continue. Set the handoff to ask, automatic or off in Settings. It asks by default; pick Automatic and Baton hands off on its own the moment a limit hits.
 
 ## First run
 
