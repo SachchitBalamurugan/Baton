@@ -188,6 +188,13 @@ export async function openSettings(ctx: Ctx) {
   const restore = h('input', { type: 'checkbox', checked: s.restoreTabs });
   const logo = h('input', { type: 'checkbox', checked: s.showLogo !== false });
   const inShell = h('input', { type: 'checkbox', checked: s.agentInShell !== false });
+  const notifyLabels: Record<Settings['notify'], string> = {
+    unfocused: "When I'm not looking at that tab",
+    always: 'Always',
+    off: 'Off',
+  };
+  const notify = h('select.input', null, ...(['unfocused', 'always', 'off'] as const).map((m) => h('option', { value: m }, notifyLabels[m])));
+  notify.value = s.notify === 'always' || s.notify === 'off' ? s.notify : 'unfocused';
   const roots = h('textarea.input', { rows: 3, spellcheck: false, placeholder: 'One folder per line' });
   roots.value = s.projectRoots.join('\n');
   const wtSetup = text(s.worktreeSetup || '', 'e.g. npm install');
@@ -210,6 +217,7 @@ export async function openSettings(ctx: Ctx) {
       restoreTabs: restore.checked,
       showLogo: logo.checked,
       agentInShell: inShell.checked,
+      notify: notify.value as Settings['notify'],
       projectRoots: roots.value.split(/\r?\n/).map((x) => x.trim()).filter(Boolean),
       worktreeSetup: wtSetup.value.trim(),
     };
@@ -238,6 +246,7 @@ export async function openSettings(ctx: Ctx) {
         field('Claude extra args', claudeArgs),
         field('Codex extra args', codexArgs),
         field('Shell for plain tabs', shell, 'Empty = pwsh, then PowerShell, then cmd ($SHELL elsewhere).'),
+        field('Desktop alerts', notify, 'When an agent needs your input or finishes its turn. Needs the hooks from baton setup.'),
       ),
       h('div.group', null,
         h('h4', null, 'Terminal'),

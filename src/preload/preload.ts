@@ -55,6 +55,9 @@ const api: BatonApi = {
   onUsage: (cb) => listen('usage', cb),
   onSession: (cb) => listen('session', cb),
   onAgent: (cb) => listen('agent', cb),
+  onTabState: (cb) => listen('tab:state', cb),
+  onFocusTab: (cb) => listen('tab:focus', cb),
+  setActiveTab: (tabId) => ipcRenderer.send('tab:active', tabId),
 };
 
 contextBridge.exposeInMainWorld('baton', api);

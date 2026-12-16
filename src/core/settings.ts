@@ -3,6 +3,8 @@ import { batonDir } from './paths';
 import { readJson, writeJson } from './util';
 
 export type HandoffMode = 'off' | 'ask' | 'auto';
+/** When to show a desktop alert for a tab that needs input or finished: unfocused = only when you aren't looking at it. */
+export type NotifyMode = 'unfocused' | 'always' | 'off';
 
 export interface Settings {
   /** Shell for plain tabs. Empty = pwsh, then Windows PowerShell, then cmd (or $SHELL elsewhere). */
@@ -36,6 +38,8 @@ export interface Settings {
   agentInShell: boolean;
   /** Command to run in each new isolated worktree, e.g. "npm install". Empty = none. */
   worktreeSetup: string;
+  /** Desktop alerts when an agent needs your input or finishes its turn. */
+  notify: NotifyMode;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -55,6 +59,7 @@ export const DEFAULT_SETTINGS: Settings = {
   showLogo: true,
   agentInShell: true,
   worktreeSetup: '',
+  notify: 'unfocused',
 };
 
 export function settingsFile(): string {
