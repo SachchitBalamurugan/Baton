@@ -1959,6 +1959,13 @@ async function smokeScene(scenes: string[]) {
     }, 900);
     return;
   }
+  if (scenes.includes('pair')) {
+    // Claude Code on the left and Codex beside it, in the selected project.
+    const left = await openTab({ kind: 'claude', cwd });
+    if (left) await openTab({ kind: 'codex', cwd, beside: { pane: left, dir: 'h' }, activate: false });
+    if (left) activate(left);
+    return;
+  }
   if (scenes.includes('intro')) {
     await openTab({ kind: 'shell', cwd });
     return;
