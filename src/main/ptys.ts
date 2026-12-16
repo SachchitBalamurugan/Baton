@@ -5,7 +5,8 @@ import { listDirs } from '../core/util';
 import { LimitWatcher, type LimitMatch } from '../core/detect';
 import crypto from 'node:crypto';
 import { agentArgv, defaultShell, displayCommand, inShellSpec, newSessionId, spawnSpec, type LaunchRequest } from '../core/launch';
-import { readLive, removeLive, type LiveAgent } from '../core/live';
+import { readLive, removeLive, type AgentState, type LiveAgent } from '../core/live';
+import { classifyCodexNotice, isUserInput, Osc9Parser } from '../core/osc';
 import { listSessions } from '../core/sessions';
 import { loadSettings } from '../core/settings';
 import type { AgentKind, TabKind } from '../core/types';
@@ -27,6 +28,18 @@ export interface PtyEvents {
   session(tabId: number, sessionId: string): void;
   /** What Baton's Claude hook last said about the Claude session in this tab (null = none running). */
   agent(tabId: number, live: { sessionId?: string; cwd?: string; args?: string[]; running: boolean }): void;
+  /** The agent in this tab changed state (null = nothing to report, e.g. after you typed). */
+  state(tabId: number, s: TabStateInfo): void;
+}
+
+export interface TabStateInfo {
+  state: AgentState | null;
+  /** Which agent reported it. */
+  agent: AgentKind;
+  cwd: string;
+  /** Notification type or Codex's notice, for the alert text. */
+  reason?: string;
+  note?: string;
 }
 
 export interface TabSpec {
@@ -55,6 +68,10 @@ interface Tab {
   /** Per-run token the Claude hook uses to report back (env BATON_TAB_TOKEN). */
   token: string;
   liveAt: number;
+  /** Last state the Claude hook or a Codex OSC 9 notice reported. */
+  state: AgentState | null;
+  /** Watches Codex output for OSC 9 notifications. */
+  osc: Osc9Parser | null;
 }
 
 /** Claude writes <config>/projects/<folder>/<id>.jsonl once the first message is sent. */
@@ -92,7 +109,21 @@ export class PtyManager {
         this.ev.session(tab.id, live.sessionId);
       }
       this.ev.agent(tab.id, { sessionId: live.sessionId, cwd: live.cwd, args: live.args ?? tab.args, running: live.event === 'start' });
+      const st = live.event === 'start' ? live.state || null : null;
+      if (st !== tab.state) this.setState(tab, { state: st, agent: 'claude', cwd: live.cwd || tab.cwd, reason: live.reason, note: live.note });
     }
+  }
+
+  private setState(tab: Tab, info: TabStateInfo) {
+    tab.state = info.state;
+    this.ev.state(tab.id, info);
+  }
+
+  /** Current state of every tab that has one. */
+  states(): { tabId: number; state: AgentState }[] {
+    const out: { tabId: number; state: AgentState }[] = [];
+    for (const t of this.tabs.values()) if (t.state) out.push({ tabId: t.id, state: t.state });
+    return out;
   }
 
   private ensureLivePolling() {
@@ -132,6 +163,8 @@ export class PtyManager {
       args: spec.kind === 'claude' ? spec.args : undefined,
       token: '',
       liveAt: 0,
+      state: null,
+      osc: null,
     };
     this.tabs.set(tab.id, tab);
     this.ensureLivePolling();
@@ -191,6 +224,8 @@ export class PtyManager {
       if (tab.token) removeLive(tab.token);
       tab.token = crypto.randomBytes(16).toString('hex');
       tab.liveAt = 0;
+      if (tab.state) this.setState(tab, { state: null, agent: tab.kind === 'codex' ? 'codex' : 'claude', cwd: tab.cwd });
+      tab.osc = spec.kind === 'codex' ? new Osc9Parser() : null;
       env.BATON_TAB_TOKEN = tab.token;
       const proc = pty().spawn(sp.file, sp.args, {
         name: 'xterm-256color',
@@ -220,6 +255,9 @@ export class PtyManager {
       proc.onData((d) => {
         if (this.tabs.get(tab.id) !== tab || tab.proc !== proc) return;
         tab.watcher?.feed(d);
+        if (tab.osc) {
+          for (const text of tab.osc.feed(d)) this.setState(tab, { state: classifyCodexNotice(text), agent: 'codex', cwd: tab.cwd, note: text.slice(0, 300) });
+        }
         this.queue(tab, d);
       });
       proc.onExit(({ exitCode }) => {
@@ -227,6 +265,7 @@ export class PtyManager {
         this.flush(tab);
         tab.alive = false;
         tab.proc = null;
+        if (tab.state) this.setState(tab, { state: null, agent: tab.kind === 'codex' ? 'codex' : 'claude', cwd: tab.cwd });
         this.ev.exit(tab.id, exitCode);
       });
       if (spec.kind === 'codex' && !tab.sessionId) this.scheduleDiscovery(tab);
@@ -295,7 +334,12 @@ export class PtyManager {
 
   write(tabId: number, data: string) {
     const t = this.tabs.get(tabId);
-    if (t?.proc && t.alive) t.proc.write(data);
+    if (!t?.proc || !t.alive) return;
+    // Typing in the tab answers "needs input" and acknowledges "done".
+    if ((t.state === 'blocked' || t.state === 'done') && isUserInput(data)) {
+      this.setState(t, { state: null, agent: t.kind === 'codex' ? 'codex' : 'claude', cwd: t.cwd });
+    }
+    t.proc.write(data);
   }
 
   resize(tabId: number, cols: number, rows: number) {

@@ -7,6 +7,7 @@ import type {
   SavedTab,
   SessionInfo,
   Settings,
+  TabAgentState,
   TabKind,
   UsagePayload,
 } from '../preload/api';
@@ -46,8 +47,10 @@ interface Tab {
   args?: string[];
   /** What Baton's Claude hook says is running in this tab (if the hook is installed). */
   live?: LiveTabAgent;
+  /** Needs input / done, from the Claude hook or Codex's OSC 9 notice. Cleared when you type. */
+  agentState?: TabAgentState;
 }
-type Status = 'starting' | 'working' | 'idle' | 'limit' | 'exited';
+type Status = 'starting' | 'working' | 'idle' | 'blocked' | 'done' | 'limit' | 'exited';
 
 const S = {
   init: null as unknown as InitialState,
@@ -178,6 +181,7 @@ async function openTab(o: OpenOpts): Promise<Tab | null> {
     tab.id = r.tabId;
     tab.sessionId = r.sessionId || tab.sessionId;
     byId.set(r.tabId, tab);
+    if (S.active === tab) api().setActiveTab(tab.id);
     const pending = early.get(r.tabId);
     if (pending) {
       early.delete(r.tabId);
@@ -205,6 +209,7 @@ function errMsg(e: unknown): string {
 function activate(tab: Tab | null) {
   if (S.active && S.active !== tab) S.active.view.hide();
   S.active = tab;
+  api().setActiveTab(tab?.id || 0);
   if (tab) {
     tab.view.show();
     requestAnimationFrame(() => tab.view.focus());
@@ -323,7 +328,30 @@ function computeStatus(t: Tab, now: number): Status {
   if (t.exited) return 'exited';
   if (t.limit?.kind === 'hit') return 'limit';
   if (!t.id) return 'starting';
+  // What the agent itself reported beats guessing from output.
+  const st = t.agentState?.state;
+  if (st === 'blocked' || st === 'done') return st;
   return now - t.lastOutput < 2000 ? 'working' : 'idle';
+}
+
+function blockedTabs(): Tab[] {
+  return S.tabs.filter((t) => t.status === 'blocked');
+}
+
+/** Show the next tab that needs input, after the one on screen. */
+function nextBlocked() {
+  const list = blockedTabs();
+  if (!list.length) return toast('No tab needs input right now.', { ms: 2000 });
+  const i = S.active ? S.tabs.indexOf(S.active) : -1;
+  const after = list.find((t) => S.tabs.indexOf(t) > i) || list[0];
+  activate(after);
+}
+
+function onTabState(id: number, s: TabAgentState) {
+  const t = byId.get(id);
+  if (!t) return;
+  t.agentState = s.state ? s : undefined;
+  updateStatuses();
 }
 
 function updateStatuses() {
@@ -339,7 +367,15 @@ function updateStatuses() {
   if (changed) renderTabs();
 }
 
-const STATUS_TEXT: Record<Status, string> = { starting: 'starting', working: 'working', idle: 'idle', limit: 'limit', exited: 'exited' };
+const STATUS_TEXT: Record<Status, string> = {
+  starting: 'starting',
+  working: 'working',
+  idle: 'idle',
+  blocked: 'Needs input',
+  done: 'done',
+  limit: 'limit',
+  exited: 'exited',
+};
 
 function renderTabs() {
   clear(el.tabbar);
@@ -348,6 +384,8 @@ function renderTabs() {
     t.title = tabLabel(t);
     const tip = [
       t.fixedTitle || t.title,
+      t.status === 'blocked' ? `Needs your input${t.agentState?.note ? `: ${truncate(t.agentState.note, 120)}` : ''}` : '',
+      t.status === 'done' ? 'Finished its turn' : '',
       `${AGENT_NAME[t.kind]} in ${t.cwd}`,
       t.sessionId ? `Session ${t.sessionId}` : '',
       i < 9 ? `Ctrl+${i + 1}` : '',
@@ -385,7 +423,11 @@ function renderTabs() {
     t.el = node;
     list.append(node);
   });
+  const waiting = S.tabs.filter((t) => t.status === 'blocked').length;
   const add = h('div.tab-new', null,
+    waiting
+      ? h('button.chip.needs-chip', { title: 'Show the next tab that needs your input', onclick: nextBlocked }, `${waiting} need${waiting === 1 ? 's' : ''} input`)
+      : null,
     h('button.icon-btn', { title: 'New shell tab (Ctrl+Shift+T)', onclick: () => newTab('shell') }, '+'),
     h('button.chip.kind-claude', { title: 'New Claude Code tab', onclick: () => newTab('claude') }, 'Claude'),
     h('button.chip.kind-codex', { title: 'New Codex tab', onclick: () => newTab('codex') }, 'Codex'),
@@ -863,6 +905,7 @@ const ACTIONS: Action[] = [
   { id: 'settings-json', label: 'Open settings.json', keys: '', run: () => api().openSettingsFile() },
   { id: 'open-folder', label: 'Open folder…', keys: '', run: () => openFolder() },
   { id: 'sidebar', label: 'Toggle sidebar', keys: 'Ctrl+Shift+B', run: () => toggleSidebar() },
+  { id: 'next-blocked', label: 'Go to the next tab that needs input', keys: '', run: () => nextBlocked() },
   { id: 'find', label: 'Find in terminal', keys: 'Ctrl+Shift+F', run: () => S.active?.view.openFind() },
   { id: 'close-tab', label: 'Close tab', keys: 'Ctrl+Shift+W', run: () => closeTab(S.active) },
   { id: 'restart-tab', label: 'Restart tab', keys: '', run: () => S.active && (S.active.exited ? restartTab(S.active) : toast('The tab is still running.')) },
@@ -954,6 +997,11 @@ async function boot() {
     persistTabs();
     if (t === S.active) renderStatus();
   });
+  api().onTabState(onTabState);
+  api().onFocusTab((id) => {
+    const t = byId.get(id);
+    if (t) activate(t);
+  });
   api().onAgent((id, live) => {
     const t = byId.get(id);
     if (!t) return;
@@ -1001,11 +1049,20 @@ async function smokeScene(scenes: string[]) {
     return;
   }
   if (scenes.includes('missing')) await openTab({ kind: 'codex', cwd });
+  if (scenes.includes('blocked')) {
+    // The smoke test's fake agents report "needs input" through the real hook and OSC 9.
+    await openTab({ kind: 'claude', cwd });
+    await openTab({ kind: 'codex', cwd });
+    const answered = await openTab({ kind: 'codex', cwd, prompt: 'smoke-done' });
+    // Typing in a tab clears its state.
+    if (scenes.includes('answer')) setTimeout(() => answered?.id && api().write(answered.id, 'y'), 3000);
+  }
   if (scenes.includes('agents')) {
     await openTab({ kind: 'codex', cwd });
     await openTab({ kind: 'claude', cwd });
   }
   const t = await openTab({ kind: 'shell', cwd: S.init.home, activate: !scenes.includes('agents') && !scenes.includes('missing') });
+  if (scenes.includes('blocked') && t) activate(t);
   setTimeout(() => t?.id && api().write(t.id, 'echo baton-smoke-ok\r'), 900);
   if (scenes.includes('memory')) setTimeout(() => toggleMemory(ctx, true), 600);
   if (scenes.includes('palette')) setTimeout(() => openPalette(ctx, ''), 1500);

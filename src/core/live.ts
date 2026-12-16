@@ -18,7 +18,22 @@ export interface LiveAgent {
   /** Flags worth keeping on resume, e.g. ["--model", "opus"]. Missing = unknown. */
   args?: string[];
   at: number;
+  /** What the agent is doing, from the UserPromptSubmit / Notification / Stop hooks. */
+  state?: AgentState;
+  /** When the hook that set `state` started (orders hooks that run in the background). */
+  stateAt?: number;
+  /** Notification type that set `state` (e.g. permission_prompt). */
+  reason?: string;
+  /** Short text to show with the state (the notification message). */
+  note?: string;
 }
+
+/** working: a turn is running. blocked: the agent waits on you. done: the turn finished. */
+export type AgentState = 'working' | 'blocked' | 'done';
+export const AGENT_STATES: readonly AgentState[] = ['working', 'blocked', 'done'];
+
+/** Claude Code notification types that mean it is waiting on you. */
+const BLOCKING_NOTIFICATIONS = new Set(['permission_prompt', 'idle_prompt', 'elicitation_dialog', 'elicitation_url_dialog', 'agent_needs_input']);
 
 export const TOKEN_RE = /^[a-f0-9]{16,64}$/;
 
@@ -42,6 +57,10 @@ export function readLive(token: string): LiveAgent | null {
     cwd: typeof v.cwd === 'string' ? v.cwd : undefined,
     args: Array.isArray(v.args) ? keepClaudeFlags(v.args.filter((a): a is string => typeof a === 'string')) : undefined,
     at: typeof v.at === 'number' ? v.at : 0,
+    state: AGENT_STATES.includes(v.state as AgentState) ? v.state : undefined,
+    stateAt: typeof v.stateAt === 'number' ? v.stateAt : undefined,
+    reason: typeof v.reason === 'string' && /^[\w-]{1,60}$/.test(v.reason) ? v.reason : undefined,
+    note: typeof v.note === 'string' ? v.note.slice(0, 300) : undefined,
   };
 }
 
@@ -211,14 +230,26 @@ interface HookInput {
   hook_event_name?: unknown;
   source?: unknown;
   reason?: unknown;
+  notification_type?: unknown;
+  message?: unknown;
+}
+
+/** When this process started: hooks that run in the background can finish out of order. */
+function processStart(): number {
+  return Math.round(Date.now() - process.uptime() * 1000);
 }
 
 /**
- * `baton hook claude`: Claude Code runs this on SessionStart and SessionEnd. Outside a
- * Baton tab it does nothing. It never prints, because SessionStart output becomes part of
- * Claude's context.
+ * `baton hook claude`: Claude Code runs this on SessionStart, SessionEnd, UserPromptSubmit,
+ * Notification and Stop. Outside a Baton tab it does nothing. It never prints, because
+ * SessionStart and UserPromptSubmit output becomes part of Claude's context.
  */
-export function handleClaudeHook(input: string, env: NodeJS.ProcessEnv = process.env, findArgs: () => string[] | null = defaultFindArgs): void {
+export function handleClaudeHook(
+  input: string,
+  env: NodeJS.ProcessEnv = process.env,
+  findArgs: () => string[] | null = defaultFindArgs,
+  startedAt: number = processStart(),
+): void {
   const token = env.BATON_TAB_TOKEN || '';
   if (!TOKEN_RE.test(token)) return;
   let h: HookInput;
@@ -231,10 +262,30 @@ export function handleClaudeHook(input: string, env: NodeJS.ProcessEnv = process
   const sessionId = typeof h.session_id === 'string' && /^[\w.-]{1,200}$/.test(h.session_id) ? h.session_id : undefined;
   const cwd = typeof h.cwd === 'string' ? h.cwd : undefined;
   const prev = readLive(token);
+  const at = Math.max(Date.now(), (prev?.at || 0) + 1);
   if (event === 'SessionEnd') {
     // /clear ends one session and starts the next in the same process; SessionStart follows.
     if (h.reason === 'clear') return;
-    writeJson(liveFile(token), { ...(prev || {}), v: 1, agent: 'claude', event: 'end', sessionId: sessionId || prev?.sessionId, at: Date.now() });
+    const rec: Partial<LiveAgent> = { ...(prev || {}), v: 1, agent: 'claude', event: 'end', sessionId: sessionId || prev?.sessionId, at };
+    delete rec.state;
+    delete rec.stateAt;
+    delete rec.reason;
+    delete rec.note;
+    writeJson(liveFile(token), rec);
+    return;
+  }
+  const state = hookState(h);
+  if (state) {
+    // A hook that started later already wrote a newer state.
+    if (prev?.stateAt && prev.stateAt > startedAt) return;
+    const base: LiveAgent = prev && prev.event === 'start' ? prev : { v: 1, agent: 'claude', event: 'start', sessionId, cwd, at };
+    const rec: LiveAgent = { ...base, at, state, stateAt: startedAt, reason: undefined, note: undefined };
+    if (!rec.sessionId && sessionId) rec.sessionId = sessionId;
+    if (state === 'blocked') {
+      rec.reason = typeof h.notification_type === 'string' ? h.notification_type : undefined;
+      rec.note = typeof h.message === 'string' ? h.message.replace(/\s+/g, ' ').trim().slice(0, 300) : undefined;
+    }
+    writeJson(liveFile(token), rec);
     return;
   }
   if (event !== 'SessionStart' || !sessionId) return;
@@ -245,8 +296,22 @@ export function handleClaudeHook(input: string, env: NodeJS.ProcessEnv = process
     const found = findArgs();
     if (found) args = keepClaudeFlags(found);
   }
-  const rec: LiveAgent = { v: 1, agent: 'claude', event: 'start', sessionId, cwd, args, at: Date.now() };
+  const rec: LiveAgent = { v: 1, agent: 'claude', event: 'start', sessionId, cwd, args, at };
   writeJson(liveFile(token), rec);
+}
+
+/** The state a UserPromptSubmit / Notification / Stop hook reports, or null for other events. */
+export function hookState(h: { hook_event_name?: unknown; notification_type?: unknown }): AgentState | null {
+  switch (h.hook_event_name) {
+    case 'UserPromptSubmit':
+      return 'working';
+    case 'Stop':
+      return 'done';
+    case 'Notification':
+      return typeof h.notification_type === 'string' && BLOCKING_NOTIFICATIONS.has(h.notification_type) ? 'blocked' : null;
+    default:
+      return null;
+  }
 }
 
 function defaultFindArgs(): string[] | null {

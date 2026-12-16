@@ -9,7 +9,7 @@ Baton is a desktop app (Electron, xterm.js, ConPTY through node-pty) plus a `bat
 - **Projects and sessions.** The sidebar lists every folder Claude Code or Codex has worked in, with each session's first prompt, git branch and age. Click a session to resume it in a tab (`claude --resume <id>` or `codex resume <id>`), or start a new Claude, Codex or shell tab in that folder. Pin folders that no agent has touched yet.
 - **Tabs that come back.** Open tabs are saved and restored when Baton starts again, and agent tabs resume their own session.
 - **Go to anything and commands.** Ctrl+Shift+O searches projects and sessions. Ctrl+Shift+P runs commands.
-- **Tab status.** Each tab shows starting, working, idle, limit or exited.
+- **Tab status and alerts.** Each tab shows starting, working, idle, Needs input, done, limit or exited. When Claude Code asks for permission or Codex asks for an approval, the tab turns peach and says Needs input; when a turn finishes it says done. Typing in the tab clears it. A chip in the tab bar counts the tabs that need input and jumps to the next one. Baton also shows a desktop alert and flashes the taskbar when you aren't looking at that tab (Settings, Desktop alerts: when I'm not looking, always or off).
 - **Shared memory.** One Markdown file per project (`.baton/memory.md`) and one global file (`~/.baton/memory/global.md`). Both agents can read and add to it through Baton's MCP server, and `baton memory link` adds a short block to `CLAUDE.md` and `AGENTS.md` so each agent loads it at startup.
 - **Usage meters.** The status bar shows how much of each agent's usage window is gone.
 - **Handoff.** When an agent hits its limit (or gets close), Baton offers to hand off. A handoff writes a brief to `.baton/handoffs/` with the original task, where the work stopped, the recent conversation, the files changed, the git state and the shared memory, then opens the other agent in the same folder with a prompt to read that brief and continue. Set the handoff to ask, automatic or off in Settings.
@@ -41,7 +41,7 @@ npm link
 baton help
 ```
 
-Run this once. It registers Baton's MCP server with Claude Code (`claude mcp add --scope user`), adds a `[mcp_servers.baton]` block to `~/.codex/config.toml`, and adds a SessionStart and SessionEnd hook to `~/.claude/settings.json` (a copy of the old file is saved next to it as `settings.json.baton-backup`). Use `--dry-run` first to see exactly what it would change.
+Run this once. It registers Baton's MCP server with Claude Code (`claude mcp add --scope user`), adds a `[mcp_servers.baton]` block to `~/.codex/config.toml`, adds SessionStart, SessionEnd, UserPromptSubmit, Notification and Stop hooks to `~/.claude/settings.json` (a copy of the old file is saved next to it as `settings.json.baton-backup`), and turns on Codex's terminal notifications (`notifications = true` and `notification_method = "osc9"` under `[tui]`) unless you already set them. Use `--dry-run` first to see exactly what it would change.
 
 ```powershell
 baton setup --dry-run

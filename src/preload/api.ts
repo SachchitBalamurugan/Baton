@@ -118,6 +118,19 @@ export interface BatonApi {
   onUsage(cb: (u: UsagePayload) => void): () => void;
   onSession(cb: (tabId: number, sessionId: string) => void): () => void;
   onAgent(cb: (tabId: number, live: LiveTabAgent) => void): () => void;
+  /** The agent in a tab needs input, finished, or went back to normal (state null). */
+  onTabState(cb: (tabId: number, s: TabAgentState) => void): () => void;
+  /** A desktop alert was clicked: show this tab. */
+  onFocusTab(cb: (tabId: number) => void): () => void;
+  /** Tell the main process which tab is on screen (0 = none), so it alerts only for the others. */
+  setActiveTab(tabId: number): void;
+}
+
+/** What the Claude hook or Codex's OSC 9 notice last said about a tab. */
+export interface TabAgentState {
+  state: 'working' | 'blocked' | 'done' | null;
+  note?: string;
+  reason?: string;
 }
 
 /** A Claude session the hook saw running (or ending) in a tab. */

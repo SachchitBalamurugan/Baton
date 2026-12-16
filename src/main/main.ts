@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, screen, shell, type IpcMainInvokeEvent } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, Notification, screen, shell, type IpcMainInvokeEvent } from 'electron';
 import { createHandoff } from '../core/handoff';
 import {
   addMemory,
@@ -22,7 +22,8 @@ import { allUsage, otherAgent, shouldOfferHandoff } from '../core/usage';
 import { readJson, writeJson } from '../core/util';
 import { keepClaudeFlags } from '../core/live';
 import type { HandoffResult, InitialState, MemoryView, SessionQueryArgs, SpawnRequest, SpawnResult, UsagePayload } from '../preload/api';
-import { PtyManager } from './ptys';
+import { PtyManager, type TabStateInfo } from './ptys';
+import { alertText, isAlertWorthy, shouldAlert } from '../core/alerts';
 
 const SMOKE = process.env.BATON_SMOKE === '1';
 const KINDS = new Set<TabKind>(['claude', 'codex', 'shell']);
@@ -107,7 +108,70 @@ const ptys = new PtyManager({
   limit: (id, m) => send('limit', id, m),
   session: (id, sid) => send('session', id, sid),
   agent: (id, a) => send('agent', id, a),
+  state: (id, st) => onTabState(id, st),
 });
+
+// ---------- needs input / done alerts ----------
+
+/** Tab the renderer shows (0 = none). */
+let activeTab = 0;
+/** Last state per tab, to alert only on a change. */
+const lastState = new Map<number, TabStateInfo['state']>();
+/** Shown notifications, kept so their click handlers aren't garbage collected. */
+const shown = new Set<Notification>();
+
+function onTabState(id: number, st: TabStateInfo) {
+  const prev = lastState.get(id) ?? null;
+  lastState.set(id, st.state);
+  send('tab:state', id, { state: st.state, note: st.note, reason: st.reason });
+  updateBadge();
+  if (isAlertWorthy(prev, st.state, st.reason)) alert(id, st);
+}
+
+function alert(id: number, st: TabStateInfo) {
+  if (!win || win.isDestroyed() || (st.state !== 'blocked' && st.state !== 'done')) return;
+  const focused = win.isFocused();
+  if (!shouldAlert(loadSettings().notify, focused, activeTab === id)) return;
+  const { title, body } = alertText(st.agent, st.state, st.cwd, st.note);
+  if (SMOKE) console.log(`[smoke] alert: ${title}${body ? ` | ${body}` : ''}`);
+  if (!focused) {
+    try {
+      win.flashFrame(true);
+    } catch {
+      /* not supported */
+    }
+  }
+  if (!Notification.isSupported()) return;
+  try {
+    const n = new Notification({ title, body });
+    shown.add(n);
+    const forget = () => shown.delete(n);
+    n.on('click', () => {
+      forget();
+      if (!win || win.isDestroyed()) return;
+      if (win.isMinimized()) win.restore();
+      win.show();
+      win.focus();
+      if (ptys.has(id)) send('tab:focus', id);
+    });
+    n.on('close', forget);
+    n.on('failed', forget);
+    n.show();
+    // Don't keep old ones around forever.
+    setTimeout(forget, 10 * 60 * 1000).unref?.();
+  } catch (e) {
+    console.error('notification failed', e);
+  }
+}
+
+function updateBadge() {
+  const n = ptys.states().filter((s) => s.state === 'blocked').length;
+  try {
+    app.setBadgeCount(n); // macOS and some Linux docks; a no-op elsewhere
+  } catch {
+    /* not supported */
+  }
+}
 
 // ---------- usage ----------
 
@@ -219,7 +283,14 @@ function createWindow() {
     if (devtools) win?.webContents.toggleDevTools();
   });
 
-  win.on('focus', () => invalidate());
+  win.on('focus', () => {
+    invalidate();
+    try {
+      win?.flashFrame(false);
+    } catch {
+      /* not supported */
+    }
+  });
   let boundsTimer: NodeJS.Timeout | null = null;
   const boundsSoon = () => {
     if (boundsTimer) clearTimeout(boundsTimer);
@@ -325,7 +396,15 @@ function registerIpc() {
     return r && info ? { tabId: t, kind: info.kind, cwd: info.cwd, ...r } : null;
   });
   handle('pty:kill', (id: unknown) => {
-    if (typeof id === 'number' && ptys.has(id)) ptys.kill(id);
+    if (typeof id === 'number' && ptys.has(id)) {
+      ptys.kill(id);
+      lastState.delete(id);
+      updateBadge();
+    }
+  });
+  ipcMain.on('tab:active', (e, id: unknown) => {
+    if (!win || e.sender !== win.webContents) return;
+    activeTab = typeof id === 'number' && Number.isSafeInteger(id) ? id : 0;
   });
   handle('pty:session', (id: unknown) => {
     const t = tabId(id);
@@ -432,6 +511,8 @@ function registerIpc() {
     if (win && e.sender === win.webContents) {
       persistTabs();
       ptys.killAll();
+      lastState.clear();
+      updateBadge();
       win.webContents.reload();
     }
   });
@@ -457,6 +538,7 @@ function cleanSettings(raw: unknown): Partial<Settings> {
   if (typeof r.restoreTabs === 'boolean') out.restoreTabs = r.restoreTabs;
   if (typeof r.showLogo === 'boolean') out.showLogo = r.showLogo;
   if (typeof r.agentInShell === 'boolean') out.agentInShell = r.agentInShell;
+  if (r.notify === 'unfocused' || r.notify === 'always' || r.notify === 'off') out.notify = r.notify;
   return out;
 }
 
@@ -493,6 +575,9 @@ if (!SMOKE && !app.requestSingleInstanceLock()) {
     if (win.isMinimized()) win.restore();
     win.focus();
   });
+
+  // Windows shows notifications only for an app with an id (the installer sets the same one).
+  if (process.platform === 'win32') app.setAppUserModelId('dev.baton.terminal');
 
   app.whenReady().then(() => {
     if (process.platform === 'darwin') {

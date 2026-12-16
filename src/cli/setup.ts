@@ -59,7 +59,67 @@ export function setupAgents(opts: { dryRun?: boolean } = {}): SetupStep[] {
     fs.appendFileSync(cfg, codexTomlBlock(cmd));
     steps.push({ agent: 'codex', action: `added [mcp_servers.baton] to ${cfg}`, done: true });
   }
+  steps.push(setupCodexNotifications(opts));
   return steps;
+}
+
+/**
+ * Codex's own settings for terminal notifications, added under [tui] only when you haven't
+ * set them: Codex then prints an OSC 9 notification when it wants an approval or finishes a
+ * turn, which is how Baton knows a Codex tab needs you.
+ */
+export function addCodexNotifyConfig(text: string): { next: string; changed: boolean; added: string[] } {
+  const lines = text.split(/\r?\n/);
+  const nl = /\r\n/.test(text) ? '\r\n' : '\n';
+  // `tui = { ... }` or dotted `tui.x = ...` at the top level: the user manages it, leave it alone.
+  const firstTable = lines.findIndex((l) => /^\s*\[/.test(l));
+  const top = firstTable < 0 ? lines : lines.slice(0, firstTable);
+  const topTui = top.filter((l) => /^\s*tui\s*(=|\.)/.test(l));
+  const want: [string, string][] = [
+    ['notifications', 'true'],
+    ['notification_method', '"osc9"'],
+  ];
+  const header = lines.findIndex((l) => /^\s*\[\s*tui\s*\]\s*(#.*)?$/.test(l));
+  if (topTui.some((l) => /^\s*tui\s*=/.test(l))) return { next: text, changed: false, added: [] };
+  const hasTop = (k: string) => topTui.some((l) => new RegExp(`^\\s*tui\\.${k}\\s*=`).test(l));
+  let end = lines.length;
+  if (header >= 0) {
+    end = lines.findIndex((l, i) => i > header && /^\s*\[/.test(l));
+    if (end < 0) end = lines.length;
+  }
+  const section = header >= 0 ? lines.slice(header + 1, end) : [];
+  const has = (k: string) => hasTop(k) || section.some((l) => new RegExp(`^\\s*${k}\\s*=`).test(l));
+  const missing = want.filter(([k]) => !has(k));
+  if (!missing.length) return { next: text, changed: false, added: [] };
+  const add = missing.map(([k, v]) => `${k} = ${v}`);
+  let next: string;
+  if (header < 0 && topTui.length) {
+    // TOML won't take a [tui] table after dotted tui.* keys, so add dotted keys next to them.
+    const last = lines.lastIndexOf(topTui[topTui.length - 1]);
+    const out = [...lines];
+    out.splice(last + 1, 0, ...missing.map(([k, v]) => `tui.${k} = ${v}`));
+    return { next: out.join(nl), changed: true, added: missing.map(([k, v]) => `tui.${k} = ${v}`) };
+  }
+  if (header >= 0) {
+    const out = [...lines];
+    out.splice(header + 1, 0, ...add);
+    next = out.join(nl);
+  } else {
+    const body = text.length && !/\n$/.test(text) ? text + nl : text;
+    next = `${body}${body.trim() ? nl : ''}[tui]${nl}${add.join(nl)}${nl}`;
+  }
+  return { next, changed: true, added: add };
+}
+
+export function setupCodexNotifications(opts: { dryRun?: boolean } = {}): SetupStep {
+  const cfg = path.join(codexDir(), 'config.toml');
+  const cur = readText(cfg) || '';
+  const { next, changed, added } = addCodexNotifyConfig(cur);
+  if (!changed) return { agent: 'codex', action: `notifications in ${cfg}`, done: true, note: 'already set' };
+  if (opts.dryRun) return { agent: 'codex', action: `add to [tui] in ${cfg}: ${added.join(', ')}`, done: false, note: 'dry run' };
+  fs.mkdirSync(path.dirname(cfg), { recursive: true });
+  fs.writeFileSync(cfg, next);
+  return { agent: 'codex', action: `added ${added.join(', ')} to [tui] in ${cfg}`, done: true };
 }
 
 /** The command Claude Code runs for Baton's session hook. Forward slashes work in every shell Claude uses. */
@@ -68,17 +128,26 @@ export function hookCommand(cmd = mcpCommand()): string {
   return [cmd.command, cmd.args[0], 'hook', 'claude'].map((a) => q(a.replace(/\\/g, '/'))).join(' ');
 }
 
-type HookEntry = { matcher?: string; hooks?: { type?: string; command?: string }[] };
+type HookEntry = { matcher?: string; hooks?: { type?: string; command?: string; async?: boolean }[] };
 
-/** Add Baton's SessionStart / SessionEnd hook to Claude Code's user settings (keeps everything else). */
+/** Session hooks run in the foreground (Baton needs the session id right away); the status hooks run in the background so they never slow a turn down. */
+export const CLAUDE_HOOK_EVENTS: { event: string; async: boolean }[] = [
+  { event: 'SessionStart', async: false },
+  { event: 'SessionEnd', async: false },
+  { event: 'UserPromptSubmit', async: true },
+  { event: 'Notification', async: true },
+  { event: 'Stop', async: true },
+];
+
+/** Add Baton's hooks (session start/end, and the status hooks) to Claude Code's user settings (keeps everything else). */
 export function addClaudeHooks(settings: Record<string, unknown>, command: string): { next: Record<string, unknown>; changed: boolean } {
   const hooks = { ...((settings.hooks as Record<string, HookEntry[]>) || {}) };
   let changed = false;
-  for (const ev of ['SessionStart', 'SessionEnd']) {
+  for (const { event: ev, async } of CLAUDE_HOOK_EVENTS) {
     const list: HookEntry[] = Array.isArray(hooks[ev]) ? [...hooks[ev]] : [];
     const has = list.some((e) => (e.hooks || []).some((x) => typeof x.command === 'string' && /baton/i.test(x.command) && / hook claude\b/.test(x.command)));
     if (!has) {
-      list.push({ hooks: [{ type: 'command', command }] });
+      list.push({ hooks: [{ type: 'command', command, ...(async ? { async: true } : {}) }] });
       changed = true;
     }
     hooks[ev] = list;
@@ -100,9 +169,10 @@ export function setupClaudeHook(opts: { dryRun?: boolean } = {}): SetupStep {
   }
   const command = hookCommand();
   const { next, changed } = addClaudeHooks(cur, command);
-  if (!changed) return { agent: 'claude', action: `session hook in ${file}`, done: true, note: 'already installed' };
-  if (opts.dryRun) return { agent: 'claude', action: `add SessionStart and SessionEnd hooks to ${file}: ${command}`, done: false, note: 'dry run' };
+  if (!changed) return { agent: 'claude', action: `session and status hooks in ${file}`, done: true, note: 'already installed' };
+  const events = CLAUDE_HOOK_EVENTS.map((e) => e.event).join(', ');
+  if (opts.dryRun) return { agent: 'claude', action: `add ${events} hooks to ${file}: ${command}`, done: false, note: 'dry run' };
   if (text != null && !fs.existsSync(`${file}.baton-backup`)) fs.writeFileSync(`${file}.baton-backup`, text);
   writeJson(file, next);
-  return { agent: 'claude', action: `added session hook to ${file}`, done: true };
+  return { agent: 'claude', action: `added session and status hooks to ${file}`, done: true };
 }
