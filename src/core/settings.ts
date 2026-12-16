@@ -40,6 +40,10 @@ export interface Settings {
   worktreeSetup: string;
   /** Desktop alerts when an agent needs your input or finishes its turn. */
   notify: NotifyMode;
+  /** Draw terminals with WebGL on the GPU. Falls back to the DOM renderer if WebGL fails. */
+  gpu: boolean;
+  /** Global hotkey that shows or hides Baton from anywhere, like a drop-down terminal. Empty = off. */
+  quickTerminalKey: string;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -60,6 +64,8 @@ export const DEFAULT_SETTINGS: Settings = {
   agentInShell: true,
   worktreeSetup: '',
   notify: 'unfocused',
+  gpu: true,
+  quickTerminalKey: 'Control+`',
 };
 
 export function settingsFile(): string {

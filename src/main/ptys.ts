@@ -61,6 +61,13 @@ interface Tab {
   watcher: LimitWatcher | null;
   buf: string;
   flushTimer: NodeJS.Timeout | null;
+  /** When output last went to the window, for sending the first chunk after a pause at once. */
+  lastFlush: number;
+  /** Characters sent to the window that xterm hasn't reported as parsed yet. */
+  unacked: number;
+  /** The process is paused because the window is behind. */
+  paused: boolean;
+  pausedAt: number;
   discoverTimers: NodeJS.Timeout[];
   alive: boolean;
   /** Claude flags kept for resume. */
@@ -83,6 +90,15 @@ function claudeSessionExists(id: string): boolean {
 const AGENT_LABEL: Record<AgentKind, string> = { claude: 'Claude Code', codex: 'Codex' };
 const FLUSH_MS = 8;
 const MAX_BUFFER = 1 << 20;
+/**
+ * Flow control, the way fast terminals keep a flood (cat of a huge log, a runaway build)
+ * from burying keystrokes: stop reading from the process when the window is this far
+ * behind, and start again once it has caught up to LOW_WATER.
+ */
+const HIGH_WATER = 4 << 20;
+const LOW_WATER = 1 << 20;
+/** Resume anyway if the window stops acknowledging (it reloaded or crashed). */
+const PAUSE_LIMIT_MS = 3000;
 
 export class PtyManager {
   private tabs = new Map<number, Tab>();
@@ -158,6 +174,10 @@ export class PtyManager {
       watcher: null,
       buf: '',
       flushTimer: null,
+      lastFlush: 0,
+      unacked: 0,
+      paused: false,
+      pausedAt: 0,
       discoverTimers: [],
       alive: false,
       args: spec.kind === 'claude' ? spec.args : undefined,
@@ -285,11 +305,38 @@ export class PtyManager {
 
   private queue(tab: Tab, d: string) {
     tab.buf += d;
-    if (tab.buf.length > MAX_BUFFER) {
+    // The first output after a quiet spell (usually the echo of a keystroke) goes out at once;
+    // only a steady stream waits for the timer, so floods are batched and typing isn't.
+    if (tab.buf.length > MAX_BUFFER || (!tab.flushTimer && Date.now() - tab.lastFlush >= FLUSH_MS)) {
       this.flush(tab);
       return;
     }
     if (!tab.flushTimer) tab.flushTimer = setTimeout(() => this.flush(tab), FLUSH_MS);
+  }
+
+  /** The window parsed `chars` characters of this tab's output. */
+  ack(tabId: number, chars: number) {
+    const t = this.tabs.get(tabId);
+    if (!t) return;
+    t.unacked = Math.max(0, t.unacked - chars);
+    if (t.paused && t.unacked <= LOW_WATER) this.resumeReading(t);
+  }
+
+  /** The window reloaded: nothing it had queued will be acknowledged. */
+  resetFlow() {
+    for (const t of this.tabs.values()) {
+      t.unacked = 0;
+      if (t.paused) this.resumeReading(t);
+    }
+  }
+
+  private resumeReading(t: Tab) {
+    t.paused = false;
+    try {
+      t.proc?.resume();
+    } catch {
+      /* process gone */
+    }
   }
 
   private flush(tab: Tab) {
@@ -298,7 +345,23 @@ export class PtyManager {
     if (!tab.buf) return;
     const out = tab.buf;
     tab.buf = '';
+    tab.lastFlush = Date.now();
+    tab.unacked += out.length;
     this.ev.data(tab.id, out);
+    if (tab.paused && Date.now() - tab.pausedAt > PAUSE_LIMIT_MS) this.resumeReading(tab);
+    else if (!tab.paused && tab.unacked > HIGH_WATER && tab.proc) {
+      tab.paused = true;
+      tab.pausedAt = Date.now();
+      try {
+        tab.proc.pause();
+      } catch {
+        tab.paused = false;
+      }
+      // If acks never come, don't leave the process stuck.
+      setTimeout(() => {
+        if (tab.paused && Date.now() - tab.pausedAt >= PAUSE_LIMIT_MS) this.resumeReading(tab);
+      }, PAUSE_LIMIT_MS + 50);
+    }
   }
 
   /** Codex picks its own session id; look for the rollout it creates in this folder. */

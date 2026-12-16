@@ -16,7 +16,7 @@ import { openPalette, openSettings, renderMemory, toggleMemory, memoryOpen, type
 import { TermView } from './term';
 import { anyModalOpen, confirmDialog, promptDialog, toast } from './ui';
 import { AGENT_NAME, AGENT_SHORT, api, baseName, clear, fmtAgo, h, sameDir, setHome, shortPath, truncate } from './util';
-import { logoText } from './logo';
+import { introFits, logoText, playIntro, type IntroHandle } from './logo';
 import { ghostAnimation } from './ghost-anim';
 import { icon } from './icons';
 import {
@@ -63,6 +63,9 @@ interface Tab {
   live?: LiveTabAgent;
   /** Needs input / done, from the Claude hook or Codex's OSC 9 notice. Cleared when you type. */
   agentState?: TabAgentState;
+  /** The twirling ghost is playing; output waits in introBuf until it settles. */
+  intro?: IntroHandle | null;
+  introBuf?: string[];
 }
 type Status = 'starting' | 'working' | 'idle' | 'blocked' | 'done' | 'limit' | 'exited';
 
@@ -189,7 +192,20 @@ async function openTab(o: OpenOpts): Promise<Tab | null> {
     view.hide();
   }
   renderTabs();
-  if (S.settings.showLogo !== false) view.write(logoText(view.cols, LOGO_SUBTITLE[o.kind]));
+  if (S.settings.showLogo !== false) {
+    if (introFits(view.cols, view.rows)) {
+      // Twirl once in the active tab, then settle into the header. Background tabs and
+      // reduced motion get the last frame straight away.
+      const animate = activateIt && !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      tab.introBuf = [];
+      tab.intro = playIntro((s) => view.write(s), view.cols, LOGO_SUBTITLE[o.kind], animate, () => {
+        tab.intro = null;
+        const held = tab.introBuf || [];
+        tab.introBuf = [];
+        for (const d of held) writeOutput(tab, d);
+      });
+    } else view.write(logoText(view.cols, LOGO_SUBTITLE[o.kind]));
+  }
   try {
     const r = await api().spawn({ kind: o.kind, cwd: o.cwd, resumeId: o.resumeId, prompt: o.prompt, args: o.args, cols: view.cols, rows: view.rows });
     tab.id = r.tabId;
@@ -273,6 +289,7 @@ function cycle(delta: number) {
 }
 
 function onInput(tab: Tab, d: string) {
+  tab.intro?.finish();
   if (tab.exited) {
     if (d.includes('\r')) restartTab(tab);
     return;
@@ -320,9 +337,18 @@ function onData(id: number, d: string) {
     early.set(id, e);
     return;
   }
-  tab.view.write(d);
+  if (tab.intro) tab.introBuf!.push(d);
+  else writeOutput(tab, d);
   // Echo of what was just typed isn't "working".
   if (Date.now() - tab.lastInput > 250) tab.lastOutput = Date.now();
+}
+
+function writeOutput(tab: Tab, d: string) {
+  const probe = benchProbe;
+  tab.view.write(d, () => {
+    api().ack(tab.id, d.length);
+    probe?.(tab.id, d);
+  });
 }
 
 function onExit(id: number, code: number) {
@@ -333,6 +359,7 @@ function onExit(id: number, code: number) {
     early.set(id, e);
     return;
   }
+  tab.intro?.finish();
   tab.exited = true;
   tab.exitCode = code;
   const codeStr = code === -1 ? 'did not start' : `exited with code ${code}`;
@@ -1411,6 +1438,82 @@ async function boot() {
   window.addEventListener('beforeunload', persistTabs);
 }
 
+// ---------------------------------------------------------------- benchmark (smoke scene "bench")
+
+/** Called after xterm has parsed each chunk, only while the benchmark runs. */
+let benchProbe: ((tabId: number, data: string) => void) | null = null;
+
+/**
+ * Measures typing echo latency and how long a 1.5 million line flood takes to render,
+ * plus the longest gap between animation frames while it runs (how frozen the UI gets).
+ */
+async function runBench(cwd: string) {
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  const tab = await openTab({ kind: 'shell', cwd });
+  if (!tab?.id) return;
+  await sleep(3500);
+  const id = tab.id;
+
+  const echo: number[] = [];
+  for (let i = 0; i < 40; i++) {
+    const t0 = performance.now();
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, 1000);
+      benchProbe = (tid, d) => {
+        if (tid === id && d.includes('x')) {
+          echo.push(performance.now() - t0);
+          clearTimeout(timer);
+          resolve();
+        }
+      };
+      api().write(id, 'x');
+    });
+    benchProbe = null;
+    await sleep(30);
+  }
+  api().write(id, '\x15');
+  await sleep(300);
+
+  let frames = 0;
+  let maxGap = 0;
+  let last = performance.now();
+  let running = true;
+  const frame = (now: number) => {
+    frames++;
+    maxGap = Math.max(maxGap, now - last);
+    last = now;
+    if (running) requestAnimationFrame(frame);
+  };
+  const t0 = performance.now();
+  let bytes = 0;
+  const done = new Promise<number>((resolve) => {
+    benchProbe = (tid, d) => {
+      if (tid !== id) return;
+      bytes += d.length;
+      if (d.includes('BENCH-2')) resolve(performance.now() - t0);
+    };
+  });
+  requestAnimationFrame((now) => {
+    last = now;
+    requestAnimationFrame(frame);
+  });
+  api().write(id, 'seq 1 1500000; echo BENCH-$((1+1))\r');
+  const floodMs = await Promise.race([done, sleep(120000).then(() => -1)]);
+  running = false;
+  benchProbe = null;
+  echo.sort((a, b) => a - b);
+  const pct = (p: number) => +echo[Math.min(echo.length - 1, Math.floor(p * echo.length))].toFixed(1);
+  console.log('[bench] ' + JSON.stringify({
+    renderer: S.settings.gpu === false ? 'dom' : tab.view.rendererName(),
+    echoMedianMs: pct(0.5),
+    echoP90Ms: pct(0.9),
+    floodMs: Math.round(floodMs),
+    floodMB: +(bytes / 1e6).toFixed(1),
+    fps: Math.round((frames * 1000) / Math.max(1, floodMs)),
+    maxFrameGapMs: Math.round(maxGap),
+  }));
+}
+
 /** Stages UI states for the headless smoke test (BATON_SMOKE=1). */
 async function smokeScene(scenes: string[]) {
   const cwd = S.selected || S.init.home;
@@ -1419,6 +1522,14 @@ async function smokeScene(scenes: string[]) {
   if (scenes.includes('sidebar-end')) setTimeout(() => (sbList.scrollTop = sbList.scrollHeight), 2500);
   if (scenes.includes('welcome')) {
     renderWelcome();
+    return;
+  }
+  if (scenes.includes('intro')) {
+    await openTab({ kind: 'shell', cwd });
+    return;
+  }
+  if (scenes.includes('bench')) {
+    await runBench(S.init.home);
     return;
   }
   if (scenes.includes('missing')) await openTab({ kind: 'codex', cwd });

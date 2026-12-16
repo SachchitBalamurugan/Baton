@@ -112,6 +112,8 @@ export interface BatonApi {
   restart(tabId: number, cols: number, rows: number): Promise<SpawnResult | null>;
   write(tabId: number, data: string): void;
   resize(tabId: number, cols: number, rows: number): void;
+  /** Tell the main process xterm has parsed this many characters of a tab's output. */
+  ack(tabId: number, chars: number): void;
   kill(tabId: number): Promise<void>;
   tabSession(tabId: number): Promise<string | undefined>;
 

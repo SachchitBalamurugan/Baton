@@ -22,6 +22,7 @@ const api: BatonApi = {
   restart: (tabId, cols, rows) => ipcRenderer.invoke('pty:restart', tabId, cols, rows),
   write: (tabId, data) => ipcRenderer.send('pty:write', tabId, data),
   resize: (tabId, cols, rows) => ipcRenderer.send('pty:resize', tabId, cols, rows),
+  ack: (tabId, chars) => ipcRenderer.send('pty:ack', tabId, chars),
   kill: (tabId) => ipcRenderer.invoke('pty:kill', tabId),
   tabSession: (tabId) => ipcRenderer.invoke('pty:session', tabId),
 

@@ -278,7 +278,10 @@ function createWindow() {
   win.once('ready-to-show', () => win?.show());
   win.loadFile(path.join(__dirname, '..', '..', 'renderer', 'index.html'));
 
+  // A reload drops whatever output the page had queued, so flow control starts over.
+  win.webContents.on('did-start-loading', () => ptys.resetFlow());
   win.webContents.on('console-message', (details) => {
+    if (SMOKE && details.message.startsWith('[bench]')) console.log(details.message);
     if (details.level === 'error' || details.level === 'warning') {
       consoleErrors.push(`[${details.level}] ${details.message} (${details.sourceId}:${details.lineNumber})`);
     }
@@ -431,6 +434,11 @@ function registerIpc() {
     if (!win || e.sender !== win.webContents) return;
     if (typeof id !== 'number' || typeof data !== 'string' || data.length > 4 * 1024 * 1024) return;
     ptys.write(id, data);
+  });
+  ipcMain.on('pty:ack', (e, id: unknown, chars: unknown) => {
+    if (!win || e.sender !== win.webContents) return;
+    if (typeof id !== 'number' || typeof chars !== 'number' || !Number.isFinite(chars)) return;
+    ptys.ack(id, chars);
   });
   ipcMain.on('pty:resize', (e, id: unknown, cols: unknown, rows: unknown) => {
     if (!win || e.sender !== win.webContents) return;
@@ -613,6 +621,23 @@ function runSmoke() {
   const shot = process.env.BATON_SMOKE_SHOT || path.join(process.cwd(), 'baton-smoke.png');
   const wait = Number(process.env.BATON_SMOKE_WAIT || 4500);
   win!.webContents.once('did-finish-load', () => {
+    // BATON_SMOKE_RECORD=<dir> saves a frame every 80 ms, for recordings of animations.
+    const rec = process.env.BATON_SMOKE_RECORD;
+    if (rec) {
+      fs.mkdirSync(rec, { recursive: true });
+      let n = 0;
+      const grab = async () => {
+        if (!win || win.isDestroyed() || n >= 80) return;
+        try {
+          const img = await win.webContents.capturePage();
+          if (!img.isEmpty()) fs.writeFileSync(path.join(rec, `f${String(n++).padStart(3, '0')}.png`), img.toPNG());
+        } catch (e) {
+          console.log(`[smoke] frame failed: ${(e as Error).message}`);
+        }
+        setTimeout(grab, 80);
+      };
+      grab();
+    }
     setTimeout(async () => {
       try {
         const img = await win!.webContents.capturePage();

@@ -164,8 +164,13 @@ export class TermView {
     this.term.focus();
   }
 
-  write(data: string) {
-    this.term.write(data);
+  /** Which xterm renderer draws this tab. */
+  rendererName(): string {
+    return 'dom';
+  }
+
+  write(data: string, done?: () => void) {
+    this.term.write(data, done);
   }
 
   setFont(family: string, size: number) {
