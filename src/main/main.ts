@@ -14,7 +14,7 @@ import {
   removeMemory,
   unlinkMemory,
 } from '../core/memory';
-import { batonDir, homeDir } from '../core/paths';
+import { batonDir, homeDir, projectKey } from '../core/paths';
 import { hideProject, listProjects, pinProject, unpinProject, type Project } from '../core/projects';
 import { findSession, listSessions } from '../core/sessions';
 import { isAccelerator } from '../core/accel';
@@ -24,9 +24,11 @@ import { allUsage, otherAgent, shouldOfferHandoff, usageHistory, type UsageHisto
 import { readJson, writeJson } from '../core/util';
 import { keepClaudeFlags } from '../core/live';
 import { dismissMessage, inboxStamp, readInbox } from '../core/inbox';
-import type { HandoffResult, InitialState, MemoryView, SessionQueryArgs, SpawnRequest, SpawnResult, UsagePayload, WorktreeCreateResult, WorktreeView } from '../preload/api';
+import type { HandoffResult, InitialState, SetupFinishResult, MemoryView, SessionQueryArgs, SpawnRequest, SpawnResult, UsagePayload, WorktreeCreateResult, WorktreeView } from '../preload/api';
 import { PtyManager, type TabStateInfo } from './ptys';
 import { alertText, isAlertWorthy, shouldAlert } from '../core/alerts';
+import { discover, type Discovery } from '../core/discover';
+import { setupAgents } from '../cli/setup';
 
 const SMOKE = process.env.BATON_SMOKE === '1';
 const KINDS = new Set<TabKind>(['claude', 'codex', 'shell']);
@@ -366,7 +368,40 @@ function registerIpc() {
         /* unreadable folder */
       }
     }
-    return { platform: process.platform, home: homeDir(), settings, restore, smoke: SMOKE, smokeScene: SMOKE ? process.env.BATON_SMOKE_SCENE || '' : '', version: app.getVersion() };
+    const scenes = SMOKE ? (process.env.BATON_SMOKE_SCENE || '').split(',') : [];
+    // First run shows the setup screen. Smoke runs skip it unless they ask for the 'setup' scene.
+    const showSetup = SMOKE ? scenes.includes('setup') : !loadState().setupDone;
+    return { platform: process.platform, home: homeDir(), settings, restore, smoke: SMOKE, smokeScene: SMOKE ? process.env.BATON_SMOKE_SCENE || '' : '', version: app.getVersion(), showSetup };
+  });
+
+  // First-run setup. The scan only reads; nothing leaves the machine.
+  handle('setup:scan', (): Discovery => discover());
+  handle('setup:finish', (req: unknown): SetupFinishResult => {
+    const r = (req && typeof req === 'object' ? req : {}) as { roots?: unknown; connect?: unknown };
+    const chosen: string[] = [];
+    for (const p of Array.isArray(r.roots) ? r.roots.slice(0, 50) : []) {
+      try {
+        chosen.push(dir(p));
+      } catch {
+        /* gone or not a folder: skip it */
+      }
+    }
+    const current = loadSettings().projectRoots;
+    const added = chosen.filter((p, i) => !current.some((c) => sameDir(c, p)) && chosen.findIndex((x) => sameDir(x, p)) === i);
+    if (added.length) saveSettings({ projectRoots: [...current, ...added] });
+    let connected = false;
+    let notes: string[] = [];
+    if (r.connect === true) {
+      if (SMOKE) notes = ['Skipped connecting the agents in test mode.'];
+      else {
+        const steps = setupAgents();
+        connected = steps.some((s) => s.done);
+        notes = steps.filter((s) => !s.done && s.note).map((s) => `${s.agent === 'claude' ? 'Claude Code' : 'Codex'}: ${s.note}`);
+      }
+    }
+    saveState({ setupDone: true });
+    invalidate();
+    return { added, connected, notes };
   });
 
   handle('projects:list', (): Project[] => cached('projects', 4000, listProjects));
@@ -598,6 +633,10 @@ function registerIpc() {
       win.webContents.reload();
     }
   });
+}
+
+function sameDir(a: string, b: string): boolean {
+  return projectKey(path.resolve(a)) === projectKey(path.resolve(b));
 }
 
 function cleanSettings(raw: unknown): Partial<Settings> {

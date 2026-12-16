@@ -1,19 +1,19 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { codexDir } from './paths';
+import { codexRoots } from './paths';
+import { dedupeSessions } from './claude';
 import { listDirs, listFiles, parseJsonl, readHeadTail, readText, truncate } from './util';
 import type { SessionInfo, Transcript } from './types';
 import { matchLimit } from './detect';
 
-/** Codex rollout files: ~/.codex/sessions/YYYY/MM/DD/rollout-<time>-<uuid>.jsonl */
-export function listCodexRolloutFiles(): string[] {
-  const root = path.join(codexDir(), 'sessions');
+/** Codex rollout files: <codex home>/sessions/YYYY/MM/DD/rollout-<time>-<uuid>.jsonl, in every Codex home (or the ones given). */
+export function listCodexRolloutFiles(roots: string[] = codexRoots()): string[] {
   const files: string[] = [];
   const walk = (dir: string, depth: number) => {
     files.push(...listFiles(dir, (n) => n.startsWith('rollout-') && n.endsWith('.jsonl')));
     if (depth < 4) for (const d of listDirs(dir)) walk(d, depth + 1);
   };
-  walk(root, 0);
+  for (const r of roots) walk(path.join(r, 'sessions'), 0);
   return files;
 }
 
@@ -92,13 +92,19 @@ export function readCodexSession(file: string): SessionInfo | null {
   return info;
 }
 
-export function listCodexSessions(): SessionInfo[] {
+/** Codex sessions under one Codex home. */
+export function listCodexSessionsIn(root: string): SessionInfo[] {
   const out: SessionInfo[] = [];
-  for (const f of listCodexRolloutFiles()) {
+  for (const f of listCodexRolloutFiles([root])) {
     const s = readCodexSession(f);
     if (s) out.push(s);
   }
   return out;
+}
+
+/** Every Codex session in every Codex home. A session found twice shows once (the newer copy). */
+export function listCodexSessions(): SessionInfo[] {
+  return dedupeSessions(codexRoots().flatMap(listCodexSessionsIn));
 }
 
 /** Pull file paths out of an apply_patch body. */

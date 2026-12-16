@@ -32,6 +32,20 @@ These are from Baton's test mode with made-up projects.
 - **Small things that help.** Ctrl+= and Ctrl+- zoom the text in a tab. A global hotkey (Control+Alt+\` by default, change it in Settings) brings Baton up from anywhere and sends it away again. Programs that report progress with OSC 9;4 get a bar on their tab and on the taskbar button. Clickable OSC 8 links and OSC 52 copy work too.
 - **Handoff.** When an agent hits its limit (or gets close), Baton offers to hand off. A handoff writes a brief to `.baton/handoffs/` with the original task, where the work stopped, the recent conversation, the files changed, the git state and the shared memory, then opens the other agent in the same folder with a prompt to read that brief and continue. Set the handoff to ask, automatic or off in Settings.
 
+## First run
+
+The first time Baton opens, it looks for the Claude Code and Codex sessions already on your computer and shows what it found before you do anything else:
+
+- How many sessions each agent has, in how many projects, and the folders they came from: `~/.claude` (or `CLAUDE_CONFIG_DIR`), `~/.config/claude` and `~/.codex` (or `CODEX_HOME`).
+- Your most recent projects, each with **Resume last**, **+ Claude** and **+ Codex**, so you can go straight back to work.
+- Whether `claude` and `codex` are on your PATH. If one is missing you get the install command to copy (`npm install -g @anthropic-ai/claude-code` or `npm install -g @openai/codex`). Baton never installs anything itself.
+- Folders under your home where you keep code (`source/repos`, `Projects`, `code`, `GitHub` and the like) with how many git repos each holds. Tick one and every folder inside it shows up as a project, even before an agent has run there.
+- **Connect shared memory and alerts to Claude Code and Codex**, ticked by default. It does what `baton setup` does (see below).
+
+**Finish** saves your choices and opens the Projects view. **Skip** leaves everything as it is. Either way the screen doesn't come back on its own; run **Run setup again** from the command palette (Ctrl+Shift+P) to see it again.
+
+The scan only reads folder listings and the start and end of each transcript, on your computer. It doesn't start either agent, doesn't read keys or credential files, and sends nothing anywhere. Sessions inside WSL are not scanned, since opening `\\wsl$` paths starts the distro.
+
 ## Parallel work with worktrees
 
 Two agents in one folder will overwrite each other's edits. An isolated tab gives each task its own copy of the repo: a git worktree at `.baton/worktrees/<name>` on a new branch `baton/<name>`, made from your current commit.

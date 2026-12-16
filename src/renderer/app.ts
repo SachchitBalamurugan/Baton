@@ -19,6 +19,7 @@ import { AGENT_NAME, AGENT_SHORT, api, baseName, clear, fmtAgo, h, sameDir, setH
 import { introFits, logoText, playIntro, type IntroHandle } from './logo';
 import { ghostAnimation } from './ghost-anim';
 import { icon } from './icons';
+import { openSetup, type SetupHost } from './setup';
 import {
   SIDEBAR_VIEWS,
   UsageView,
@@ -1346,7 +1347,14 @@ const ACTIONS: Action[] = [
   { id: 'refresh', label: 'Refresh projects and sessions', keys: '', run: () => refreshSidebar() },
   { id: 'reveal', label: 'Open project folder', keys: '', run: () => api().openPath(currentProject()) },
   { id: 'reload', label: 'Reload window', keys: '', run: () => api().reload() },
+  { id: 'setup', label: 'Run setup again', keys: '', run: () => openSetup(setupHost) },
 ];
+
+const setupHost: SetupHost = {
+  openAgent: (kind, cwd) => ((S.selected = cwd), openTab({ kind, cwd })),
+  resumeLast,
+  done: () => (setView('projects'), api().getSettings().then((st) => ctx.applySettings(st), () => refreshSidebar())),
+};
 
 const KEYS: Record<string, () => void> = {
   'ctrl+shift+b': toggleSidebar,
@@ -1477,6 +1485,7 @@ async function boot() {
     renderWelcome();
   }
 
+  if (S.init.showSetup) openSetup(setupHost);
   api().usage().then(onUsage, () => undefined);
   api().inbox().then(deliverInbox, () => undefined);
   setInterval(updateStatuses, 1000);

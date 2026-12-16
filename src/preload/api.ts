@@ -9,10 +9,12 @@ import type { AgentUsage, UsageHistory, UsageDay, UsageTopProject, UsageTopSessi
 import type { LimitMatch } from '../core/detect';
 import type { AgentKind, SessionInfo, TabKind } from '../core/types';
 import type { InboxMessage } from '../core/inbox';
+import type { Discovery, FoundRoot, AgentCheck, SuggestedRoot } from '../core/discover';
 
 import type { WorktreeEntry, SetupResult } from '../core/git';
 
 export type { WorktreeEntry, SetupResult };
+export type { Discovery, FoundRoot, AgentCheck, SuggestedRoot };
 export type { Project, MemoryEntry, Settings, SavedTab, AgentUsage, LimitMatch, AgentKind, SessionInfo, TabKind, UsageHistory, UsageDay, UsageTopProject, UsageTopSession, InboxMessage };
 
 export interface SpawnRequest {
@@ -90,6 +92,17 @@ export interface InitialState {
   /** Smoke-test scenes to stage (comma separated), from BATON_SMOKE_SCENE. */
   smokeScene: string;
   version: string;
+  /** Show the first-run setup screen (setup not finished yet, or the 'setup' smoke scene). */
+  showSetup: boolean;
+}
+
+export interface SetupFinishResult {
+  /** Folders added to projectRoots. */
+  added: string[];
+  /** Baton's memory server, hooks and slash commands were registered with at least one agent. */
+  connected: boolean;
+  /** Steps that didn't happen, in plain words. */
+  notes: string[];
 }
 
 export interface SessionQueryArgs {
@@ -135,6 +148,11 @@ export interface BatonApi {
   memoryRemove(scope: 'project' | 'global', id: string, project?: string): Promise<void>;
   memoryLink(project: string): Promise<void>;
   memoryUnlink(project: string): Promise<void>;
+
+  /** First-run scan: session folders, projects, agents on PATH, folders that hold repos. Read-only. */
+  setupScan(): Promise<Discovery>;
+  /** Save the setup choices: add project roots, optionally connect Baton to both agents. */
+  setupFinish(choice: { roots: string[]; connect: boolean }): Promise<SetupFinishResult>;
 
   getSettings(): Promise<Settings>;
   saveSettings(patch: Partial<Settings>): Promise<Settings>;
