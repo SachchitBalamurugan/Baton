@@ -1,8 +1,8 @@
 /** The twirling ghost on the welcome page, drawn live from the shared 3D model. */
 import { GHOST_PERIOD, ghostFrame } from '../core/ghost3d';
 
-const COLS = 60;
-const ROWS = 30;
+const COLS = 76;
+const ROWS = 40;
 const FPS = 20;
 
 /**

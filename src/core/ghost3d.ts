@@ -24,15 +24,10 @@ export interface GhostOptions {
 }
 
 /** Dark to bright. */
-const RAMP = '.,-~:;=+*x%#@$';
-const RING_CHARS = '+=*x';
+const RING_CHARS = '+=*x=+o=';
 
 /** Seconds for one full turn. */
 export const GHOST_PERIOD = 6;
-
-function clamp(x: number, a: number, b: number): number {
-  return x < a ? a : x > b ? b : x;
-}
 
 /** Zigzag from 0 to 1 and back, `n` teeth around a full circle. */
 function zigzag(theta: number, n: number): number {
@@ -51,6 +46,8 @@ export function ghostFrame(t: number, opts: GhostOptions = {}): GhostFrame {
   const aspect = opts.aspect ?? 2;
   const phase = (((t % GHOST_PERIOD) + GHOST_PERIOD) % GHOST_PERIOD) / GHOST_PERIOD;
   const turn = phase * 2 * Math.PI;
+  // Shimmer ticks, eight a second, wrapping with the loop.
+  const tick = Math.floor(phase * GHOST_PERIOD * 8);
 
   // A twirl that lingers a little on the face: ease the angle but keep one turn per loop.
   const angle = turn - 0.35 * Math.sin(turn);
@@ -59,15 +56,15 @@ export function ghostFrame(t: number, opts: GhostOptions = {}): GhostFrame {
   const sa = Math.sin(angle);
 
   // World units: x across, y up. The ghost fills about 60% of the width.
-  const halfW = 1.3;
+  const halfW = 1.1;
   const unitPerCol = (2 * halfW) / cols;
   const unitPerRow = unitPerCol * aspect;
   const halfH = (rows * unitPerRow) / 2;
 
   const R = 0.74; // body radius
   const depth = 0.72; // front-to-back squash, so the silhouette breathes as it turns
-  const domeY = 0.22 + bob; // centre of the dome
-  const hemY = -0.66 + bob; // where the zigzag teeth end
+  const domeY = 0.1 + bob; // centre of the dome
+  const hemY = -0.78 + bob; // where the zigzag teeth end
   const toothH = 0.3;
   const teeth = 6;
 
@@ -114,19 +111,30 @@ export function ghostFrame(t: number, opts: GhostOptions = {}): GhostFrame {
         // Normal in body space, then back to world.
         const nb = [bx, h, bz / d2];
         const n = norm([nb[0] * ca - nb[2] * sa, nb[1], nb[0] * sa + nb[2] * ca]);
-        let lum = 0.34 + 0.66 * Math.max(0, n[0] * L[0] + n[1] * L[1] + n[2] * L[2]);
-        {
-          const face = faceMark(theta * R, y - bob);
-          if (face === 'hole') {
-            ch = ' ';
-            solidRow[c] = true;
-            break;
-          }
-          if (face === 'pupil') lum = Math.max(lum, 0.9);
-          if (face === 'rim') lum *= 0.55;
-          if (y < hem + 0.06) lum *= 0.7; // the hem's edge
+        const diffuse = Math.max(0, n[0] * L[0] + n[1] * L[1] + n[2] * L[2]);
+        const facing = Math.max(0, n[2]); // 1 faces the viewer, 0 is the silhouette edge
+        const face = faceMark(theta * R, y - bob);
+        if (face === 'hole') {
+          ch = ' ';
+          solidRow[c] = true;
+          break;
         }
-        ch = RAMP[clamp(Math.round(lum * (RAMP.length - 1)), 0, RAMP.length - 1)];
+        // A texture stuck to the surface, so it slides round as the ghost turns, plus a
+        // shimmer that changes a few cells every tick.
+        const u = Math.floor((theta * R) / unitPerCol);
+        const grain = hash(u, r, 0);
+        const shimmer = hash(u, r, tick + 1);
+        if (facing < 0.14) ch = grain < 0.5 ? '\u00b7' : '~';
+        else if (face === 'pupil') ch = shimmer < 0.5 ? '@' : '$';
+        else if (face === 'rim') ch = pick('%x=+', shimmer);
+        else if (y < hem + 0.05) ch = pick('x%o=', shimmer);
+        else {
+          const lum = 0.5 + 0.5 * diffuse - (facing < 0.3 ? 0.2 : 0);
+          if (lum > 0.6) ch = shimmer < 0.05 ? '%' : grain < 0.2 ? '@' : '$';
+          else if (lum > 0.46) ch = shimmer < 0.1 ? 'x' : grain < 0.6 ? '@' : '$';
+          else if (lum > 0.32) ch = pick('%%@x', shimmer);
+          else ch = pick('x=+*', shimmer);
+        }
         solidRow[c] = true;
         break;
       }
@@ -137,8 +145,8 @@ export function ghostFrame(t: number, opts: GhostOptions = {}): GhostFrame {
   }
 
   // The ring: an elliptical band round the ghost, broken into dashes that travel round it.
-  const rx = 1.16;
-  const ry = Math.min(halfH - unitPerRow * 0.7, 1.5);
+  const rx = 1.0;
+  const ry = Math.min(halfH - unitPerRow * 0.7, 1.12);
   const grid: string[][] = Array.from({ length: rows }, () => Array.from({ length: cols }, () => ' '));
   for (let r = 0; r < rows; r++) {
     const y = halfH - (r + 0.5) * unitPerRow - bob * 0.5;
@@ -154,9 +162,10 @@ export function ghostFrame(t: number, opts: GhostOptions = {}): GhostFrame {
       const outer = off > 0;
       const speed = outer ? 1 : -1;
       const wave = Math.sin(a * (outer ? 5 : 4) - speed * turn * 2);
-      if (wave < (outer ? -0.55 : -0.2)) continue;
-      const pick = Math.floor((a / (2 * Math.PI)) * 48 + speed * phase * 48 + r + c);
-      grid[r][c] = RING_CHARS[((pick % RING_CHARS.length) + RING_CHARS.length) % RING_CHARS.length];
+      if (wave < (outer ? -0.75 : -0.35)) continue;
+      // Runs of one character, like ++++==== , that travel with the dashes.
+      const seg = Math.floor((a / (2 * Math.PI)) * 40 + speed * phase * 40 + (outer ? 0 : 3));
+      grid[r][c] = RING_CHARS[((seg % RING_CHARS.length) + RING_CHARS.length) % RING_CHARS.length];
     }
   }
   for (const g of grid) ring.push(g.join(''));
@@ -179,6 +188,18 @@ function faceMark(u: number, v: number): 'hole' | 'pupil' | 'rim' | null {
   if (m < 0.07) return 'hole';
   if (m < 0.11) return 'rim';
   return null;
+}
+
+/** A stable pseudo-random number in [0, 1) for a cell and tick. */
+function hash(a: number, b: number, c: number): number {
+  let h = Math.imul(a | 0, 374761393) ^ Math.imul(b | 0, 668265263) ^ Math.imul(c | 0, 2147483647);
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  h ^= h >>> 16;
+  return (h >>> 0) / 4294967296;
+}
+
+function pick(chars: string, x: number): string {
+  return chars[Math.min(chars.length - 1, Math.floor(x * chars.length))];
 }
 
 function norm(v: number[]): number[] {

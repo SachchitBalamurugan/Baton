@@ -12,8 +12,8 @@ const { ghostFrame, GHOST_PERIOD } = require(path.join(root, 'dist', 'src', 'cor
 
 const out = process.argv[2] || path.join(root, 'assets', 'ghost.svg');
 const FRAMES = 48;
-const COLS = 72;
-const ROWS = 38;
+const COLS = 80;
+const ROWS = 42;
 const FONT = 11;
 const CW = FONT * 0.6;
 const LH = CW * 1.9;
