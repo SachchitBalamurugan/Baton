@@ -13,6 +13,13 @@ import { openPalette, openSettings, renderMemory, toggleMemory, memoryOpen, type
 import { TermView } from './term';
 import { anyModalOpen, confirmDialog, toast } from './ui';
 import { AGENT_BADGE, AGENT_NAME, AGENT_SHORT, api, baseName, clear, fmtAgo, h, sameDir, setHome, shortPath, truncate } from './util';
+import { logoText } from './logo';
+
+const LOGO_SUBTITLE: Record<TabKind, string> = {
+  claude: 'Claude Code, with shared memory and handoff to Codex',
+  codex: 'Codex, with shared memory and handoff to Claude Code',
+  shell: 'Claude Code and Codex, one terminal',
+};
 
 // ---------------------------------------------------------------- state
 
@@ -146,6 +153,7 @@ async function openTab(o: OpenOpts): Promise<Tab | null> {
     view.hide();
   }
   renderTabs();
+  if (S.settings.showLogo !== false) view.write(logoText(view.cols, LOGO_SUBTITLE[o.kind]));
   try {
     const r = await api().spawn({ kind: o.kind, cwd: o.cwd, resumeId: o.resumeId, prompt: o.prompt, cols: view.cols, rows: view.rows });
     tab.id = r.tabId;

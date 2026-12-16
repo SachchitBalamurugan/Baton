@@ -30,6 +30,8 @@ export interface Settings {
   projectRoots: string[];
   /** Reopen last time's tabs (resuming their agent sessions) when Baton starts. */
   restoreTabs: boolean;
+  /** Print the ghost logo at the top of each new tab. */
+  showLogo: boolean;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -46,6 +48,7 @@ export const DEFAULT_SETTINGS: Settings = {
   fontSize: 14,
   projectRoots: [],
   restoreTabs: true,
+  showLogo: true,
 };
 
 export function settingsFile(): string {

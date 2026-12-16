@@ -180,7 +180,7 @@ function createWindow() {
     minWidth: 640,
     minHeight: 420,
     title: 'Baton',
-    backgroundColor: '#0f1115',
+    backgroundColor: '#161616',
     autoHideMenuBar: true,
     show: false,
     webPreferences: {
@@ -451,6 +451,7 @@ function cleanSettings(raw: unknown): Partial<Settings> {
   }
   if (r.handoffMode === 'off' || r.handoffMode === 'ask' || r.handoffMode === 'auto') out.handoffMode = r.handoffMode;
   if (typeof r.restoreTabs === 'boolean') out.restoreTabs = r.restoreTabs;
+  if (typeof r.showLogo === 'boolean') out.showLogo = r.showLogo;
   return out;
 }
 

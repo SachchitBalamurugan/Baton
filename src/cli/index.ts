@@ -16,8 +16,8 @@ const tty = process.stdout.isTTY && !process.env.NO_COLOR;
 const c = (code: string) => (s: string) => (tty ? `\x1b[${code}m${s}\x1b[0m` : s);
 const dim = c('2');
 const bold = c('1');
-const orange = c('38;5;208');
-const green = c('32');
+const orange = c('38;5;209');
+const green = c('38;5;111');
 const red = c('31');
 const badge = (a: AgentKind) => (a === 'claude' ? orange('CC') : green('CX'));
 

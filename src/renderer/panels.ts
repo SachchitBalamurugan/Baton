@@ -186,6 +186,7 @@ export async function openSettings(ctx: Ctx) {
   const fontFamily = text(s.fontFamily);
   const fontSize = num(s.fontSize, 8, 40);
   const restore = h('input', { type: 'checkbox', checked: s.restoreTabs });
+  const logo = h('input', { type: 'checkbox', checked: s.showLogo !== false });
   const roots = h('textarea.input', { rows: 3, spellcheck: false, placeholder: 'One folder per line' });
   roots.value = s.projectRoots.join('\n');
 
@@ -205,6 +206,7 @@ export async function openSettings(ctx: Ctx) {
       fontFamily: fontFamily.value.trim() || s.fontFamily,
       fontSize: Number(fontSize.value) || s.fontSize,
       restoreTabs: restore.checked,
+      showLogo: logo.checked,
       projectRoots: roots.value.split(/\r?\n/).map((x) => x.trim()).filter(Boolean),
     };
     try {
@@ -238,6 +240,7 @@ export async function openSettings(ctx: Ctx) {
         field('Font family', fontFamily),
         field('Font size', fontSize),
         h('label.check', null, restore, h('span', null, 'Reopen tabs (and resume their sessions) on start')),
+        h('label.check', null, logo, h('span', null, 'Show the ghost logo in new tabs')),
       ),
       h('div.group', null,
         h('h4', null, 'Projects'),

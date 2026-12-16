@@ -148,6 +148,8 @@ export class PtyManager {
         cwd: spec.cwd,
         env,
         useConpty: process.platform === 'win32' ? true : undefined,
+        // Start ConPTY below what is already on screen (the logo, or the last run's output) instead of at the top left.
+        conptyInheritCursor: process.platform === 'win32' ? true : undefined,
       } as Parameters<PtyModule['spawn']>[2]);
       tab.proc = proc;
       tab.alive = true;
