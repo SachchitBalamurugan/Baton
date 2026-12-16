@@ -21,6 +21,7 @@ import type { AgentKind, SessionInfo, TabKind } from '../core/types';
 import { allUsage, otherAgent, shouldOfferHandoff } from '../core/usage';
 import { readJson, writeJson } from '../core/util';
 import { keepClaudeFlags } from '../core/live';
+import { dismissMessage, inboxStamp, readInbox } from '../core/inbox';
 import type { HandoffResult, InitialState, MemoryView, SessionQueryArgs, SpawnRequest, SpawnResult, UsagePayload } from '../preload/api';
 import { PtyManager } from './ptys';
 
@@ -122,6 +123,21 @@ function pollUsage() {
     send('usage', computeUsage());
   } catch (e) {
     console.error('usage poll failed', e);
+  }
+}
+
+// ---------- inbox (messages one agent left for the other with `baton tell`) ----------
+
+let inboxTimer: NodeJS.Timeout | null = null;
+let lastInboxStamp = '';
+function pollInbox(force = false) {
+  try {
+    const stamp = inboxStamp();
+    if (!force && stamp === lastInboxStamp) return;
+    lastInboxStamp = stamp;
+    send('inbox', readInbox());
+  } catch (e) {
+    console.error('inbox poll failed', e);
   }
 }
 
@@ -361,6 +377,12 @@ function registerIpc() {
     return { from, to, cwd: info.cwd, prompt: h.prompt, relPath: h.relPath, file: h.file, sessionId: h.session?.id };
   });
   handle('usage', () => computeUsage());
+  handle('inbox:list', () => readInbox());
+  handle('inbox:done', (id: unknown) => {
+    const ok = dismissMessage(str(id, 64));
+    pollInbox(true);
+    return ok;
+  });
 
   handle('memory:get', (project: unknown): MemoryView => {
     const p = optStr(project);
@@ -506,6 +528,7 @@ if (!SMOKE && !app.requestSingleInstanceLock()) {
     if (SMOKE) runSmoke();
     usageTimer = setInterval(pollUsage, 30000);
     setTimeout(pollUsage, 1500);
+    inboxTimer = setInterval(() => pollInbox(), 1500);
   });
 
   app.on('before-quit', () => {
@@ -513,6 +536,7 @@ if (!SMOKE && !app.requestSingleInstanceLock()) {
   });
   app.on('window-all-closed', () => {
     if (usageTimer) clearInterval(usageTimer);
+    if (inboxTimer) clearInterval(inboxTimer);
     ptys.killAll();
     app.quit();
   });

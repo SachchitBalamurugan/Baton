@@ -4,6 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { claudeDir, codexDir } from '../core/paths';
 import { resolveExecutable } from '../core/launch';
 import { readText, writeJson } from '../core/util';
+import { installSlashCommands } from './slash';
 
 export interface SetupStep {
   agent: 'claude' | 'codex';
@@ -59,7 +60,25 @@ export function setupAgents(opts: { dryRun?: boolean } = {}): SetupStep[] {
     fs.appendFileSync(cfg, codexTomlBlock(cmd));
     steps.push({ agent: 'codex', action: `added [mcp_servers.baton] to ${cfg}`, done: true });
   }
+  steps.push(...setupSlashCommands(opts));
   return steps;
+}
+
+/** Slash commands for talking to the other agent (see slash.ts). */
+export function setupSlashCommands(opts: { dryRun?: boolean; baton?: string } = {}): SetupStep[] {
+  return installSlashCommands(opts).map((s) => {
+    const verb = { add: 'write', update: 'update', same: 'command', kept: 'command' }[s.status];
+    const note =
+      s.status === 'same'
+        ? 'already installed'
+        : s.status === 'kept'
+          ? "that file isn't Baton's or you changed it, so I left it alone"
+          : opts.dryRun
+            ? 'dry run'
+            : undefined;
+    const action = s.status === 'add' || s.status === 'update' ? `${opts.dryRun ? verb : verb === 'write' ? 'wrote' : 'updated'} ${s.file} (${s.invoke})` : `${s.invoke} in ${s.file}`;
+    return { agent: s.agent, action, done: s.done, note };
+  });
 }
 
 /** The command Claude Code runs for Baton's session hook. Forward slashes work in every shell Claude uses. */

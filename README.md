@@ -41,12 +41,28 @@ npm link
 baton help
 ```
 
-Run this once. It registers Baton's MCP server with Claude Code (`claude mcp add --scope user`), adds a `[mcp_servers.baton]` block to `~/.codex/config.toml`, and adds a SessionStart and SessionEnd hook to `~/.claude/settings.json` (a copy of the old file is saved next to it as `settings.json.baton-backup`). Use `--dry-run` first to see exactly what it would change.
+Run this once. It registers Baton's MCP server with Claude Code (`claude mcp add --scope user`), adds a `[mcp_servers.baton]` block to `~/.codex/config.toml`, adds a SessionStart and SessionEnd hook to `~/.claude/settings.json` (a copy of the old file is saved next to it as `settings.json.baton-backup`), and writes the [slash commands](#slash-commands) to `~/.claude/commands/` and `~/.codex/prompts/`. Use `--dry-run` first to see exactly what it would change.
 
 ```powershell
 baton setup --dry-run
 baton setup
 ```
+
+### Slash commands
+
+`baton setup` adds a few commands so Claude Code and Codex can talk to each other. In Claude Code you type `/ask-codex`; in Codex, custom prompts live under `/prompts:`, so you type `/prompts:ask-claude`.
+
+| Claude Code | Codex | What it does |
+|---|---|---|
+| `/ask-codex <question>` | `/prompts:ask-claude <question>` | Runs the other agent once in the same folder (`codex exec` read-only, or `claude -p` in plan mode) with a short note pointing at the shared memory, and brings its answer back. **This uses the other agent's usage.** |
+| `/tell-codex <message>` | `/prompts:tell-claude <message>` | Leaves a message for the other agent. In Baton it shows as a banner on that agent's tab in the same project, with a **Send** button. Nothing is typed into an agent until you click it. |
+| `/handoff-to-codex [reason]` | `/prompts:handoff-to-claude [reason]` | Writes a handoff brief to `.baton/handoffs/` and prints how to start the other agent on it. In Baton you also get a banner with a button to open the other agent on the brief. |
+| `/share <note>` | `/prompts:share <note>` | Adds a note to the project's shared memory (`baton memory add`). |
+| `/inbox` | `/prompts:inbox` | Prints and clears messages the other agent left for this one in this folder. |
+
+Under the hood these run `baton ask`, `baton tell`, `baton handoff --offer`, `baton memory add` and `baton inbox`, which you can also run yourself. Messages wait in `~/.baton/inbox/<agent>.jsonl` until they are sent, dismissed or read with `baton inbox`.
+
+Setup only writes a command file that is missing, or one it wrote before that you haven't edited (each file has a `baton:slash` marker with a hash of its text). A file you changed, or your own command with the same name, is left alone. Codex runs commands in its sandbox, so the first time Codex runs one of these it may ask you to let it run outside the sandbox, since they write to `~/.baton` and `ask` starts Claude Code. OpenAI now calls Codex custom prompts deprecated in favour of skills; they still work.
 
 ### Claude comes back after a restart
 
@@ -75,12 +91,15 @@ baton memory rm <id>
 baton memory search <q>
 baton memory link | unlink
 baton usage                usage for both agents
-baton handoff [--from claude] [--reason ...] [--no-start]
+baton handoff [--from claude] [--reason ...] [--no-start] [--offer]
+baton ask claude|codex <question>   ask the other agent once, read-only (uses its usage)
+baton tell claude|codex <message>   leave a message for that agent's Baton tab
+baton inbox [claude|codex]          print and clear messages for it here (--all, --keep)
 baton setup [--dry-run]
 baton mcp                  MCP server on stdio (agents start this)
 ```
 
-Add `--json` to projects, sessions, memory and usage for scripts.
+Add `--json` to projects, sessions, memory, usage and inbox for scripts.
 
 ## Keyboard
 
@@ -117,6 +136,7 @@ Added or different:
 - Codex sessions sit next to Claude sessions and resume the same way.
 - One shared memory for both agents, through MCP and `CLAUDE.md` / `AGENTS.md`.
 - Usage meters and limit detection, with a handoff brief when one agent runs out.
+- Slash commands for the agents to ask, message and hand off to each other.
 
 Rex has things Baton does not yet: split panes, a GPU renderer, its own status protocol for any tool, and remote servers.
 

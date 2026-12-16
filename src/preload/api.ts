@@ -8,8 +8,9 @@ import type { Settings, SavedTab } from '../core/settings';
 import type { AgentUsage } from '../core/usage';
 import type { LimitMatch } from '../core/detect';
 import type { AgentKind, SessionInfo, TabKind } from '../core/types';
+import type { InboxMessage } from '../core/inbox';
 
-export type { Project, MemoryEntry, Settings, SavedTab, AgentUsage, LimitMatch, AgentKind, SessionInfo, TabKind };
+export type { Project, MemoryEntry, Settings, SavedTab, AgentUsage, LimitMatch, AgentKind, SessionInfo, TabKind, InboxMessage };
 
 export interface SpawnRequest {
   kind: TabKind;
@@ -95,6 +96,10 @@ export interface BatonApi {
 
   handoff(tabId: number, reason?: string): Promise<HandoffResult>;
   usage(): Promise<UsagePayload>;
+  /** Messages agents left for each other (`baton tell`). */
+  inbox(): Promise<InboxMessage[]>;
+  /** Remove a message once the user sent or dismissed it. */
+  inboxDone(id: string): Promise<boolean>;
 
   memory(project?: string): Promise<MemoryView>;
   memoryAdd(scope: 'project' | 'global', text: string, project?: string): Promise<void>;
@@ -118,6 +123,7 @@ export interface BatonApi {
   onUsage(cb: (u: UsagePayload) => void): () => void;
   onSession(cb: (tabId: number, sessionId: string) => void): () => void;
   onAgent(cb: (tabId: number, live: LiveTabAgent) => void): () => void;
+  onInbox(cb: (messages: InboxMessage[]) => void): () => void;
 }
 
 /** A Claude session the hook saw running (or ending) in a tab. */

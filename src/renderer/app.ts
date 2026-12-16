@@ -1,5 +1,6 @@
 import type {
   AgentKind,
+  InboxMessage,
   InitialState,
   LimitMatch,
   LiveTabAgent,
@@ -194,6 +195,7 @@ async function openTab(o: OpenOpts): Promise<Tab | null> {
   renderStatus();
   persistTabs();
   if (S.tabs.length === 1) renderWelcome();
+  deliverInbox();
   return tab;
 }
 
@@ -243,6 +245,7 @@ async function closeTab(tab: Tab | null, force = false) {
   renderTabs();
   renderStatus();
   persistTabs();
+  deliverInbox();
 }
 
 function cycle(delta: number) {
@@ -404,16 +407,18 @@ function newTab(kind: TabKind, cwd = currentProject()) {
 interface BannerAction {
   label: string;
   primary?: boolean;
+  /** Leave the banner up after this button is clicked. */
+  keep?: boolean;
   run: () => void;
 }
 
-function showBanner(tab: Tab, key: string, tone: 'hit' | 'soft', text: string, actions: BannerAction[]) {
+function showBanner(tab: Tab, key: string, tone: 'hit' | 'soft', text: string, actions: BannerAction[], onDismiss?: () => void) {
   if (tab.view.banners.querySelector(`[data-key="${CSS.escape(key)}"]`)) return;
   const b = h('div.banner', { class: `tone-${tone}`, 'data-key': key }, h('span.banner-text', null, text));
   for (const a of actions) {
-    b.append(h('button.btn.btn-small', { class: a.primary ? 'btn-primary' : '', onclick: () => (b.remove(), a.run(), tab.view.fit()) }, a.label));
+    b.append(h('button.btn.btn-small', { class: a.primary ? 'btn-primary' : '', onclick: () => (a.keep || b.remove(), a.run(), tab.view.fit()) }, a.label));
   }
-  b.append(h('button.icon-btn', { title: 'Dismiss', onclick: () => (b.remove(), tab.view.fit()) }, '×'));
+  b.append(h('button.icon-btn', { title: 'Dismiss', onclick: () => (b.remove(), onDismiss?.(), tab.view.fit()) }, '×'));
   tab.view.banners.append(b);
   tab.view.fit();
 }
@@ -489,6 +494,101 @@ function maybeUsageBanner() {
   showBanner(t, 'usage', 'soft', `${name} ${what}. Hand off to ${other}?`, [
     { label: 'Hand off', run: () => handoff(t, `${name} ${what}`) },
   ]);
+}
+
+
+// ---------------------------------------------------------------- inbox (baton tell / handoff --offer)
+
+let inbox: InboxMessage[] = [];
+/** Message id -> tab its banner is on. */
+const inboxShown = new Map<string, Tab>();
+
+/** Which agent is running in a tab right now, as far as Baton can tell. */
+function tabAgent(t: Tab): AgentKind | null {
+  if (t.exited || !t.id) return null;
+  if (t.live) return t.live.running ? 'claude' : t.kind === 'codex' ? 'codex' : null;
+  return t.kind === 'shell' ? null : t.kind;
+}
+
+function tabDir(t: Tab): string {
+  return t.live?.running && t.live.cwd ? t.live.cwd : t.cwd;
+}
+
+/** Same folder, or one inside the other (an agent may run from a subfolder of the project). */
+function sameProject(a: string, b: string): boolean {
+  if (sameDir(a, b)) return true;
+  const n = (s: string) => s.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase() + '/';
+  const x = n(a);
+  const y = n(b);
+  return x.startsWith(y) || y.startsWith(x);
+}
+
+/** Type text into an agent's prompt and press Enter, as a paste so new lines don't submit early. */
+function sendToTab(t: Tab, text: string) {
+  activate(t);
+  t.view.term.paste(text);
+  setTimeout(() => t.id && !t.exited && api().write(t.id, '\r'), 150);
+  t.view.focus();
+}
+
+function inboxDone(id: string) {
+  inboxShown.delete(id);
+  api().inboxDone(id).catch(() => undefined);
+}
+
+function deliverInbox(messages: InboxMessage[] = inbox) {
+  inbox = messages;
+  const pending = new Set(messages.map((m) => m.id));
+  for (const [id, t] of [...inboxShown]) {
+    // Read with `baton inbox`, or handled elsewhere: take the banner down.
+    if (!pending.has(id) || !S.tabs.includes(t)) {
+      t.view.banners.querySelector(`[data-key="${CSS.escape('inbox:' + id)}"]`)?.remove();
+      t.view.fit();
+      inboxShown.delete(id);
+    }
+  }
+  for (const m of messages) {
+    if (inboxShown.has(m.id)) continue;
+    const here = S.tabs.filter((t) => tabAgent(t) && sameProject(tabDir(t), m.cwd));
+    const pick = (a: AgentKind) => (S.active && here.includes(S.active) && tabAgent(S.active) === a ? S.active : here.find((t) => tabAgent(t) === a));
+    const recv = pick(m.to);
+    const from = m.from === 'user' ? 'You' : AGENT_NAME[m.from];
+    const to = AGENT_SHORT[m.to];
+    let target: Tab | undefined;
+    if (m.kind === 'handoff') {
+      target = recv || (m.from !== 'user' ? pick(m.from) : undefined) || here[0];
+      if (!target) continue;
+      const actions: BannerAction[] = [];
+      const openNew = () => {
+        inboxDone(m.id);
+        openTab({ kind: m.to, cwd: m.cwd, prompt: m.prompt });
+      };
+      if (recv && m.prompt) {
+        const r = recv;
+        actions.push({ label: `Send to ${to}`, primary: true, run: () => (inboxDone(m.id), sendToTab(r, m.prompt!)) });
+        actions.push({ label: `New ${to} tab`, run: openNew });
+      } else actions.push({ label: `Open ${to} with brief`, primary: true, run: openNew });
+      if (m.briefFile) actions.push({ label: 'Open brief', keep: true, run: () => api().openPath(m.briefFile!).catch((e) => toast(errMsg(e), { tone: 'error' })) });
+      showBanner(target, `inbox:${m.id}`, 'soft', `${from} handed off to ${AGENT_NAME[m.to]}: ${truncate(m.brief || m.text, 80)}`, actions, () => inboxDone(m.id));
+    } else {
+      if (!recv) continue; // waits until a tab of that agent is open in this folder
+      target = recv;
+      const r = recv;
+      showBanner(
+        r,
+        `inbox:${m.id}`,
+        'soft',
+        `${from} left a message for ${to}: ${truncate(m.text, 160)}`,
+        [{ label: `Send to ${to}`, primary: true, run: () => (inboxDone(m.id), sendToTab(r, `Message from ${from} (via Baton): ${m.text}`)) }],
+        () => inboxDone(m.id),
+      );
+    }
+    inboxShown.set(m.id, target);
+    if (target !== S.active) {
+      const t = target;
+      toast(`${from} left ${m.kind === 'handoff' ? 'a handoff' : 'a message'} for ${to} in "${t.title}".`, { action: { label: 'Show', run: () => activate(t) } });
+    }
+  }
 }
 
 // ---------------------------------------------------------------- sidebar
@@ -961,7 +1061,9 @@ async function boot() {
     if (live.args) t.args = live.args;
     persistTabs();
     renderTabs();
+    deliverInbox();
   });
+  api().onInbox(deliverInbox);
 
   buildSidebar();
   renderStatus();
@@ -987,6 +1089,7 @@ async function boot() {
   }
 
   api().usage().then(onUsage, () => undefined);
+  api().inbox().then(deliverInbox, () => undefined);
   setInterval(updateStatuses, 1000);
   setInterval(refreshSidebar, 10000);
   window.addEventListener('focus', () => refreshSidebar());

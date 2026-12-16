@@ -27,6 +27,8 @@ const api: BatonApi = {
 
   handoff: (tabId, reason) => ipcRenderer.invoke('handoff', tabId, reason),
   usage: () => ipcRenderer.invoke('usage'),
+  inbox: () => ipcRenderer.invoke('inbox:list'),
+  inboxDone: (id) => ipcRenderer.invoke('inbox:done', id),
 
   memory: (project) => ipcRenderer.invoke('memory:get', project),
   memoryAdd: (scope, text, project) => ipcRenderer.invoke('memory:add', scope, text, project),
@@ -50,6 +52,7 @@ const api: BatonApi = {
   onUsage: (cb) => listen('usage', cb),
   onSession: (cb) => listen('session', cb),
   onAgent: (cb) => listen('agent', cb),
+  onInbox: (cb) => listen('inbox', cb),
 };
 
 contextBridge.exposeInMainWorld('baton', api);
