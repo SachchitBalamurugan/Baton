@@ -1,8 +1,8 @@
 <p align="center"><img src="assets/ghost.svg" width="460" alt="Baton's ASCII ghost twirling inside a ring of characters"></p>
 
-# Baton
+# Baton: a multi-agent terminal for Claude Code and Codex on Windows
 
-One terminal for Claude Code and Codex on Windows. Open a project, see every Claude and Codex session it has, resume any of them in a tab, keep one shared memory that both agents read and write, and pass the work to the other agent when one runs out of usage.
+Run Claude Code and Codex side by side, resume any past session in one click, share one memory between them, and hand the work to the other agent when one runs out of usage.
 
 Baton is a desktop app (Electron, xterm.js, ConPTY through node-pty) plus a `baton` command line tool. It also runs on macOS and Linux, but Windows is the target.
 
