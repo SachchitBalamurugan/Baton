@@ -4,6 +4,19 @@ One terminal for Claude Code and Codex on Windows. Open a project, see every Cla
 
 Baton is a desktop app (Electron, xterm.js, ConPTY through node-pty) plus a `baton` command line tool. It also runs on macOS and Linux, but Windows is the target.
 
+## Screenshots
+
+![Projects view with Claude and Codex sessions per project, and a handoff offer after Claude hit its limit](screenshots/projects.png)
+*Projects: every folder your agents worked in, with a one-click Resume last. Here Claude hit its limit and Baton offers to hand off to Codex.*
+
+![Usage view with a card per agent, handoff settings and tokens per day](screenshots/usage.png)
+*Usage: how much of each agent's window is gone, when it resets, the handoff settings, and tokens per day.*
+
+![Tabs marked Needs input and done, with a chip counting the tabs that need input](screenshots/needs-input.png)
+*Tab status: tabs waiting on you say Needs input, finished turns say done, and the chip jumps to the next one.*
+
+These are from Baton's test mode with made-up projects.
+
 ## What it does
 
 - **Projects and sessions.** The sidebar lists every folder Claude Code or Codex has worked in, with each session's first prompt, git branch and age. Click a session to resume it in a tab (`claude --resume <id>` or `codex resume <id>`), or start a new Claude, Codex or shell tab in that folder. Pin folders that no agent has touched yet.
