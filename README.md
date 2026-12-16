@@ -1,4 +1,4 @@
-<p align="center"><img src="assets/ghost.svg" width="420" alt="Baton's ASCII ghost, floating in a circle and spinning"></p>
+<p align="center"><img src="assets/ghost.svg" width="460" alt="Baton's ASCII ghost twirling inside a ring of characters"></p>
 
 # Baton
 

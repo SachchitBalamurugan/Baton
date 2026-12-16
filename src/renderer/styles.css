@@ -1400,6 +1400,33 @@ body.sidebar-hidden #sb-resizer {
   margin: 0 auto;
   padding: 56px 40px;
 }
+.ghost-anim {
+  position: relative;
+  width: max-content;
+  margin: -24px auto 10px;
+}
+.ghost-anim pre {
+  margin: 0;
+  font-family: var(--mono);
+  font-size: 8px;
+  line-height: 9.1px;
+  font-weight: 700;
+  letter-spacing: 0;
+  white-space: pre;
+  user-select: none;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+.ghost-body {
+  background-image: linear-gradient(135deg, #9fb8ff 15%, #b77fe8 38%, #f07fc6 58%, #ff9a7a 78%, #ffc56b 95%);
+}
+.ghost-ring {
+  position: absolute;
+  inset: 0;
+  background-image: linear-gradient(135deg, #9fb8ff, #b77fe8);
+  opacity: 0.85;
+}
 .welcome-inner h1 {
   margin: 0 0 6px;
   font-size: 26px;

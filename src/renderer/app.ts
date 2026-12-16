@@ -17,6 +17,7 @@ import { TermView } from './term';
 import { anyModalOpen, confirmDialog, promptDialog, toast } from './ui';
 import { AGENT_NAME, AGENT_SHORT, api, baseName, clear, fmtAgo, h, sameDir, setHome, shortPath, truncate } from './util';
 import { logoText } from './logo';
+import { ghostAnimation } from './ghost-anim';
 import { icon } from './icons';
 import {
   SIDEBAR_VIEWS,
@@ -1126,6 +1127,7 @@ async function renderWelcome() {
   ];
   el.welcome.append(
     h('div.welcome-inner', null,
+      S.settings.showLogo !== false ? ghostAnimation() : null,
       h('h1', null, 'Baton'),
       h('p.lead', null, 'Claude Code and Codex side by side. One shared memory, and a handoff when one runs out of usage.'),
       h('div.welcome-actions', null,
