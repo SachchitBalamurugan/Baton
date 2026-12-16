@@ -1,11 +1,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { claudeDir } from './paths';
-import { claudeText, claudeUsageEvents } from './claude';
-import { latestCodexRateLimits } from './codex';
+import { claudeText, claudeUsageEvents, readClaudeSession } from './claude';
+import { codexUsageEvents, latestCodexRateLimits, listCodexRolloutFiles, readCodexSession } from './codex';
 import { matchLimit } from './detect';
 import { loadSettings, loadState, saveState, type Settings, type State } from './settings';
 import { listDirs, listFiles, readText } from './util';
+import { projectKey } from './paths';
+import type { AgentKind, SessionInfo } from './types';
 
 export interface AgentUsage {
   agent: 'claude' | 'codex';
@@ -184,4 +186,152 @@ export function shouldOfferHandoff(u: AgentUsage, s: Settings = loadSettings()):
   if (u.limited) return true;
   if (u.percent == null) return false;
   return u.percent >= (u.agent === 'claude' ? s.claudeHandoffPercent : s.codexHandoffPercent);
+}
+
+// ---------------------------------------------------------------- history
+
+export interface UsageDay {
+  /** Local date, YYYY-MM-DD. */
+  day: string;
+  /** Local midnight that starts the day. */
+  start: number;
+  claude: number;
+  codex: number;
+}
+
+export interface UsageWindow {
+  start: number;
+  end: number;
+  tokens: number;
+}
+
+export interface UsageTopProject {
+  path: string;
+  name: string;
+  tokens: number;
+  claude: number;
+  codex: number;
+}
+
+export interface UsageTopSession {
+  session: SessionInfo;
+  tokens: number;
+}
+
+export interface UsageHistory {
+  /** Oldest first, one entry per local day, today last. */
+  days: UsageDay[];
+  totals: { claude: number; codex: number };
+  /** The current 5-hour window per agent (null when Claude has no active block). */
+  window: { claude: UsageWindow | null; codex: UsageWindow };
+  /** Most tokens in the current window, biggest first. */
+  topProjects: UsageTopProject[];
+  topSessions: UsageTopSession[];
+  at: number;
+}
+
+function dayKey(d: Date): string {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+function filesSince(files: string[], since: number): { f: string; m: number }[] {
+  const out: { f: string; m: number }[] = [];
+  for (const f of files) {
+    try {
+      const m = fs.statSync(f).mtimeMs;
+      if (m >= since) out.push({ f, m });
+    } catch {
+      /* gone */
+    }
+  }
+  // Oldest first, so messages a resumed session repeats count for the session that made them.
+  return out.sort((a, b) => a.m - b.m);
+}
+
+/**
+ * Tokens per day for the last `days` days, and which projects and sessions used the most in the
+ * current 5-hour window. Claude tokens are input + output + cache writes per assistant message,
+ * de-duplicated across files. Codex tokens are non-cached input + output from its token_count events.
+ */
+export function usageHistory(opts: { days?: number; now?: number; top?: number } = {}): UsageHistory {
+  const now = opts.now ?? Date.now();
+  const nDays = Math.max(1, Math.min(90, Math.floor(opts.days ?? 14)));
+  const top = opts.top ?? 6;
+
+  const today = new Date(now);
+  today.setHours(0, 0, 0, 0);
+  const days: UsageDay[] = [];
+  for (let i = nDays - 1; i >= 0; i--) {
+    const d = new Date(today);
+    d.setDate(today.getDate() - i);
+    days.push({ day: dayKey(d), start: d.getTime(), claude: 0, codex: 0 });
+  }
+  const since = days[0].start;
+  const dayIndex = (ts: number): number => {
+    if (ts < since || ts > now) return -1;
+    for (let i = days.length - 1; i >= 0; i--) if (ts >= days[i].start) return i;
+    return -1;
+  };
+
+  // Claude: every transcript touched since the first day, subagent files included.
+  const claudeFiles: string[] = [];
+  for (const dir of listDirs(path.join(claudeDir(), 'projects'))) claudeFiles.push(...listFiles(dir, (n) => n.endsWith('.jsonl')));
+  const seen = new Set<string>();
+  const claudeByFile = filesSince(claudeFiles, since).map(({ f }) => ({ f, events: claudeUsageEvents(f, seen) }));
+  const claudeBlock = activeBlock(claudeByFile.flatMap((x) => x.events), now);
+
+  // Codex: its 5-hour window is the one it reported, else the last 5 hours.
+  const rl = latestCodexRateLimits();
+  const p = rl?.primary;
+  const codexEnd = p?.resetsAt && p.resetsAt > now ? p.resetsAt : now;
+  const codexStart = codexEnd === now ? now - WINDOW : codexEnd - (p?.windowMinutes ? p.windowMinutes * 60000 : WINDOW);
+  const codexByFile = filesSince(listCodexRolloutFiles(), since).map(({ f }) => ({ f, events: codexUsageEvents(f) }));
+
+  const sessions = new Map<string, UsageTopSession>();
+  const projects = new Map<string, UsageTopProject>();
+  const window = { claude: claudeBlock ? { ...claudeBlock, tokens: 0 } : null, codex: { start: codexStart, end: codexEnd, tokens: 0 } };
+  const totals = { claude: 0, codex: 0 };
+
+  const add = (agent: AgentKind, file: string, events: { ts: number; tokens: number }[], win: UsageWindow | null) => {
+    let inWindow = 0;
+    for (const e of events) {
+      const i = dayIndex(e.ts);
+      if (i >= 0) {
+        days[i][agent] += e.tokens;
+        totals[agent] += e.tokens;
+      }
+      if (win && e.ts >= win.start && e.ts < win.end && e.ts <= now) inWindow += e.tokens;
+    }
+    if (!win || inWindow <= 0) return;
+    win.tokens += inWindow;
+    const info = agent === 'claude' ? readClaudeSession(file) : readCodexSession(file);
+    if (!info) return;
+    const sk = `${agent}:${info.id}`;
+    const isSub = agent === 'claude' && path.basename(file).startsWith('agent-');
+    const prev = sessions.get(sk);
+    if (prev) {
+      prev.tokens += inWindow;
+      // Keep the main transcript's title, not a subagent's.
+      if (!isSub && path.basename(prev.session.file).startsWith('agent-')) prev.session = info;
+    } else sessions.set(sk, { session: info, tokens: inWindow });
+    const pk = projectKey(info.cwd);
+    let pr = projects.get(pk);
+    if (!pr) {
+      pr = { path: info.cwd, name: path.basename(info.cwd.replace(/[\\/]+$/, '')) || info.cwd, tokens: 0, claude: 0, codex: 0 };
+      projects.set(pk, pr);
+    }
+    pr.tokens += inWindow;
+    pr[agent] += inWindow;
+  };
+  for (const x of claudeByFile) add('claude', x.f, x.events, window.claude);
+  for (const x of codexByFile) add('codex', x.f, x.events, window.codex);
+
+  return {
+    days,
+    totals,
+    window,
+    topProjects: [...projects.values()].sort((a, b) => b.tokens - a.tokens).slice(0, top),
+    topSessions: [...sessions.values()].sort((a, b) => b.tokens - a.tokens).slice(0, top),
+    at: now,
+  };
 }

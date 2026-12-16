@@ -5,11 +5,11 @@
 import type { Project } from '../core/projects';
 import type { MemoryEntry } from '../core/memory';
 import type { Settings, SavedTab } from '../core/settings';
-import type { AgentUsage } from '../core/usage';
+import type { AgentUsage, UsageHistory, UsageDay, UsageTopProject, UsageTopSession } from '../core/usage';
 import type { LimitMatch } from '../core/detect';
 import type { AgentKind, SessionInfo, TabKind } from '../core/types';
 
-export type { Project, MemoryEntry, Settings, SavedTab, AgentUsage, LimitMatch, AgentKind, SessionInfo, TabKind };
+export type { Project, MemoryEntry, Settings, SavedTab, AgentUsage, LimitMatch, AgentKind, SessionInfo, TabKind, UsageHistory, UsageDay, UsageTopProject, UsageTopSession };
 
 export interface SpawnRequest {
   kind: TabKind;
@@ -95,6 +95,8 @@ export interface BatonApi {
 
   handoff(tabId: number, reason?: string): Promise<HandoffResult>;
   usage(): Promise<UsagePayload>;
+  /** Tokens per day and the biggest users of the current 5-hour window. */
+  usageHistory(opts?: { days?: number }): Promise<UsageHistory>;
 
   memory(project?: string): Promise<MemoryView>;
   memoryAdd(scope: 'project' | 'global', text: string, project?: string): Promise<void>;

@@ -27,6 +27,7 @@ const api: BatonApi = {
 
   handoff: (tabId, reason) => ipcRenderer.invoke('handoff', tabId, reason),
   usage: () => ipcRenderer.invoke('usage'),
+  usageHistory: (opts) => ipcRenderer.invoke('usage:history', opts),
 
   memory: (project) => ipcRenderer.invoke('memory:get', project),
   memoryAdd: (scope, text, project) => ipcRenderer.invoke('memory:add', scope, text, project),

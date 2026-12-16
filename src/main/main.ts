@@ -18,7 +18,7 @@ import { hideProject, listProjects, pinProject, unpinProject, type Project } fro
 import { findSession, listSessions } from '../core/sessions';
 import { loadSettings, loadState, saveSettings, saveState, settingsFile, type SavedTab, type Settings } from '../core/settings';
 import type { AgentKind, SessionInfo, TabKind } from '../core/types';
-import { allUsage, otherAgent, shouldOfferHandoff } from '../core/usage';
+import { allUsage, otherAgent, shouldOfferHandoff, usageHistory, type UsageHistory } from '../core/usage';
 import { readJson, writeJson } from '../core/util';
 import { keepClaudeFlags } from '../core/live';
 import type { HandoffResult, InitialState, MemoryView, SessionQueryArgs, SpawnRequest, SpawnResult, UsagePayload } from '../preload/api';
@@ -361,6 +361,11 @@ function registerIpc() {
     return { from, to, cwd: info.cwd, prompt: h.prompt, relPath: h.relPath, file: h.file, sessionId: h.session?.id };
   });
   handle('usage', () => computeUsage());
+  handle('usage:history', (opts: unknown): UsageHistory => {
+    const o = (opts && typeof opts === 'object' ? opts : {}) as { days?: unknown };
+    const days = o.days != null ? int(o.days, 1, 90) : 14;
+    return cached(`usage:history:${days}`, 15000, () => usageHistory({ days }));
+  });
 
   handle('memory:get', (project: unknown): MemoryView => {
     const p = optStr(project);

@@ -205,3 +205,36 @@ export function latestCodexRateLimits(maxFiles = 8): CodexRateLimits | null {
   }
   return best;
 }
+
+/** Non-cached tokens in a Codex usage record (cached input is left out, as Claude's cache reads are). */
+function codexTokens(u: any): number {
+  if (!u || typeof u !== 'object') return 0;
+  const input = Number(u.input_tokens) || 0;
+  const cached = Math.min(input, Number(u.cached_input_tokens) || 0);
+  return Math.max(0, input - cached + (Number(u.output_tokens) || 0));
+}
+
+/**
+ * Codex token usage per turn, from the token_count events in one rollout file. Codex logs a
+ * running total, so each event counts what the total grew by. The first event counts only its
+ * own turn, because a resumed session can start from an earlier total.
+ */
+export function codexUsageEvents(file: string): { ts: number; tokens: number }[] {
+  const out: { ts: number; tokens: number }[] = [];
+  let prev: number | null = null;
+  for (const l of parseJsonl(readText(file) || '')) {
+    if (l.type !== 'event_msg' || l.payload?.type !== 'token_count') continue;
+    const info = l.payload.info;
+    if (!info) continue;
+    const ts = Date.parse(l.timestamp);
+    if (Number.isNaN(ts)) continue;
+    const total = info.total_token_usage ? codexTokens(info.total_token_usage) : null;
+    let tokens: number;
+    if (total == null) tokens = codexTokens(info.last_token_usage);
+    else if (prev == null || total < prev) tokens = info.last_token_usage ? codexTokens(info.last_token_usage) : total;
+    else tokens = total - prev;
+    if (total != null) prev = total;
+    if (tokens > 0) out.push({ ts, tokens });
+  }
+  return out;
+}

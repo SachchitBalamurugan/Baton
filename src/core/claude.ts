@@ -142,10 +142,12 @@ function pushUnique(arr: string[], v: string) {
   arr.push(v);
 }
 
-/** Claude token usage per assistant message (deduped), for the usage estimate. */
-export function claudeUsageEvents(file: string): { ts: number; tokens: number; output: number }[] {
+/**
+ * Claude token usage per assistant message (deduped), for the usage estimate. Pass a shared
+ * `seen` set to also skip messages already counted in another file (a resumed session repeats them).
+ */
+export function claudeUsageEvents(file: string, seen: Set<string> = new Set()): { ts: number; tokens: number; output: number }[] {
   const out: { ts: number; tokens: number; output: number }[] = [];
-  const seen = new Set<string>();
   for (const l of parseJsonl(readText(file) || '')) {
     if (l.type !== 'assistant' || !l.message?.usage) continue;
     const k = `${l.message.id || ''}:${l.requestId || ''}`;
