@@ -1,3 +1,5 @@
+<p align="center"><img src="assets/ghost.svg" width="420" alt="Baton's ASCII ghost, floating in a circle and spinning"></p>
+
 # Baton
 
 One terminal for Claude Code and Codex on Windows. Open a project, see every Claude and Codex session it has, resume any of them in a tab, keep one shared memory that both agents read and write, and pass the work to the other agent when one runs out of usage.
