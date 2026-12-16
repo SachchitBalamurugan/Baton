@@ -29,12 +29,12 @@ const uuid = (p) => `${p}${String(++n).padStart(4, '0')}-0000-4000-8000-00000000
 const projects = [
   ['source/repos/checkout-service', 'main', 8, 3, 25],
   ['Projects/baton-site', 'redesign', 5, 2, 90],
-  ['Projects/gene-explorer', 'main', 11, 0, 260],
-  ['source/repos/numb-star-deck', 'main', 3, 4, 600],
-  ['code/fly-brain-sim', 'connectome', 6, 1, 1500],
+  ['Projects/data-explorer', 'main', 11, 0, 260],
+  ['source/repos/pitch-deck', 'main', 3, 4, 600],
+  ['code/physics-sim', 'connectome', 6, 1, 1500],
   ['Projects/hackathon-api', 'feature/auth', 2, 5, 3000],
   ['code/notes-cli', 'main', 4, 0, 5200],
-  ['source/repos/mri-classifier', 'resnet18', 7, 2, 9000],
+  ['source/repos/image-classifier', 'resnet18', 7, 2, 9000],
   ['Projects/old-portfolio', 'main', 1, 0, 30000],
   ['code/voice-baseline', 'main', 0, 3, 42000],
 ];
