@@ -19,6 +19,14 @@ export interface AgentUsage {
   /** Longer explanation (how the number was worked out). */
   detail: string;
   limited: boolean;
+  /** Codex: weekly window. */
+  weekPercent?: number;
+  weekResetsAt?: number;
+  /** Claude: tokens used in this 5-hour window, and the budget they are measured against (0 = not known yet). */
+  tokens?: number;
+  budget?: number;
+  /** When the agent last reported (Codex) or when the window started (Claude). */
+  since?: number;
 }
 
 const HOUR = 3600000;
@@ -40,6 +48,9 @@ export function codexUsage(now = Date.now()): AgentUsage {
     percent: shown,
     exact: true,
     resetsAt: reset ? undefined : p.resetsAt,
+    weekPercent: week,
+    weekResetsAt: week != null ? rl.secondary?.resetsAt : undefined,
+    since: rl.observedAt,
     summary: `Codex ${Math.round(percent)}%${weekStr}`,
     detail:
       `From Codex's own rate-limit report at ${new Date(rl.observedAt).toLocaleString()}. ` +
@@ -119,6 +130,9 @@ export function claudeUsage(now = Date.now(), s: Settings = loadSettings(), st: 
       percent: 100,
       exact: true,
       resetsAt: hit.resetsAt || block?.end,
+      tokens,
+      budget,
+      since: block?.start,
       summary: 'Claude: limit reached',
       detail: 'Claude Code reported that the usage limit was reached in this 5-hour window.',
       limited: true,
@@ -126,7 +140,7 @@ export function claudeUsage(now = Date.now(), s: Settings = loadSettings(), st: 
   }
   const k = (n: number) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : `${Math.round(n / 1e3)}k`);
   if (!block) {
-    return { agent: 'claude', percent: budget ? 0 : undefined, exact: false, summary: 'Claude: idle', detail: 'No Claude Code activity in the last 5 hours.', limited: false };
+    return { agent: 'claude', percent: budget ? 0 : undefined, exact: false, tokens: 0, budget, summary: 'Claude: idle', detail: 'No Claude Code activity in the last 5 hours.', limited: false };
   }
   const percent = budget ? Math.min(100, (tokens / budget) * 100) : undefined;
   return {
@@ -134,6 +148,9 @@ export function claudeUsage(now = Date.now(), s: Settings = loadSettings(), st: 
     percent,
     exact: false,
     resetsAt: block.end,
+    tokens,
+    budget,
+    since: block.start,
     summary: percent != null ? `Claude ~${Math.round(percent)}%` : `Claude ${k(tokens)} tok`,
     detail:
       `Estimate: ${k(tokens)} tokens used since ${new Date(block.start).toLocaleTimeString()} (window ends ${new Date(block.end).toLocaleTimeString()}). ` +
