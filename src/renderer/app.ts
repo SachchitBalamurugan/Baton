@@ -5,6 +5,7 @@ import type {
   LimitMatch,
   LiveTabAgent,
   Project,
+  SavedPane,
   SavedTab,
   SessionInfo,
   Settings,
@@ -19,6 +20,28 @@ import { AGENT_NAME, AGENT_SHORT, api, baseName, clear, fmtAgo, h, sameDir, setH
 import { introFits, logoText, playIntro, type IntroHandle } from './logo';
 import { ghostAnimation } from './ghost-anim';
 import { icon } from './icons';
+import {
+  dividers as splitDividers,
+  equalize,
+  fromSaved,
+  layout as splitLayout,
+  leaf,
+  leaves,
+  mapPanes,
+  nearest,
+  remove as removeLeaf,
+  replace as replaceLeaf,
+  resize as resizeSplit,
+  setRatio,
+  sibling,
+  split as splitTree,
+  toSaved,
+  type Dir,
+  type Direction,
+  type Divider,
+  type LeafRect,
+  type Node as SplitNode,
+} from '../core/splits';
 import {
   SIDEBAR_VIEWS,
   UsageView,
@@ -39,8 +62,15 @@ const LOGO_SUBTITLE: Record<TabKind, string> = {
 
 // ---------------------------------------------------------------- state
 
+/**
+ * One terminal pane: a TermView and its PTY. (Called Tab for history: before split panes, every
+ * pane was a tab.) The tab in the tab bar is a Group, which holds a split tree of these.
+ */
 interface Tab {
   key: number;
+  /** The tab this pane is in, and this pane's leaf id in its split tree. */
+  group: Group;
+  leafId: string;
   id: number;
   kind: TabKind;
   cwd: string;
@@ -71,10 +101,25 @@ interface Tab {
 }
 type Status = 'starting' | 'working' | 'idle' | 'blocked' | 'done' | 'limit' | 'exited';
 
+/** One tab in the tab bar: a split tree of panes, Ghostty style. */
+interface Group {
+  key: number;
+  tree: SplitNode<Tab>;
+  /** The pane with keyboard focus. The tab's label and status come from it. */
+  focus: Tab;
+  /** A pane blown up to fill the whole tab (Ctrl+Shift+Enter), or null. */
+  zoomed: Tab | null;
+  dividerEls: HTMLElement[];
+}
+
 const S = {
   init: null as unknown as InitialState,
   settings: null as unknown as Settings,
+  /** Every pane in every tab. */
   tabs: [] as Tab[],
+  /** The tabs in the tab bar, in order. */
+  groups: [] as Group[],
+  /** The focused pane of the tab on screen. */
   active: null as Tab | null,
   projects: [] as Project[],
   selected: null as string | null,
@@ -87,6 +132,8 @@ const S = {
   sidebarWidth: Number(localStorage.getItem('sidebarWidth')) || 340,
 };
 let nextKey = 1;
+let nextLeaf = 1;
+const newLeafId = () => `p${nextLeaf++}`;
 const byId = new Map<number, Tab>();
 // Output or exits that arrive before spawn() resolves (e.g. "couldn't find claude").
 const early = new Map<number, { data: string[]; exit?: number }>();
@@ -122,8 +169,8 @@ function resumeCommand(kind: AgentKind, id: string): string {
   return kind === 'claude' ? `${S.settings.claudeCommand || 'claude'} --resume ${id}` : `${S.settings.codexCommand || 'codex'} resume ${id}`;
 }
 
-/** What to reopen for a tab: the Claude session running in it if there is one, else the tab as it started. */
-function savedTab(t: Tab): SavedTab {
+/** What to reopen for a pane: the Claude session running in it if there is one, else the pane as it started. */
+function savedTab(t: Tab): SavedPane {
   const live = t.live;
   if (live?.running && live.sessionId) {
     return { kind: 'claude', cwd: live.cwd || t.cwd, sessionId: live.sessionId, title: t.fixedTitle, args: live.args };
@@ -133,9 +180,26 @@ function savedTab(t: Tab): SavedTab {
   return { kind: t.kind, cwd: t.cwd, sessionId: t.sessionId, title: t.fixedTitle, args: t.kind === 'claude' ? t.args : undefined };
 }
 
+/** Panes of a tab in reading order. */
+function groupPanes(g: Group): Tab[] {
+  return leaves(g.tree).map((l) => l.pane);
+}
+
+/** Every pane, tab by tab, in reading order. */
+function orderedPanes(): Tab[] {
+  return S.groups.flatMap(groupPanes);
+}
+
+/** A tab with one pane saves as before; a split tab also saves its tree and which pane had focus. */
+function savedGroup(g: Group): SavedTab {
+  const panes = groupPanes(g);
+  const top: SavedTab = savedTab(g.focus);
+  if (panes.length < 2) return top;
+  return { ...top, split: toSaved(g.tree, savedTab), focus: Math.max(0, panes.indexOf(g.focus)) };
+}
+
 function persistTabs() {
-  const tabs: SavedTab[] = S.tabs.map(savedTab);
-  api().saveTabs(tabs);
+  api().saveTabs(S.groups.map(savedGroup));
 }
 
 // ---------------------------------------------------------------- tabs
@@ -148,16 +212,12 @@ interface OpenOpts {
   title?: string;
   activate?: boolean;
   args?: string[];
+  /** Open as a new pane beside this one, in its tab, instead of as a new tab. */
+  beside?: { pane: Tab; dir: Dir; side?: 'before' | 'after' };
 }
 
-async function openTab(o: OpenOpts): Promise<Tab | null> {
-  if (o.resumeId) {
-    const open = S.tabs.find((t) => t.sessionId === o.resumeId);
-    if (open) {
-      activate(open);
-      return open;
-    }
-  }
+/** Make a pane (view and bookkeeping) without placing it or starting its process. */
+function createPane(o: OpenOpts, leafId = newLeafId()): Tab {
   const view = new TermView(el.panes, { family: S.settings.fontFamily, size: S.settings.fontSize, gpu: S.settings.gpu !== false }, {
     onInput: (d) => onInput(tab, d),
     onResize: (c, r) => {
@@ -169,6 +229,8 @@ async function openTab(o: OpenOpts): Promise<Tab | null> {
   });
   const tab: Tab = {
     key: nextKey++,
+    group: null as unknown as Group,
+    leafId,
     id: 0,
     kind: o.kind,
     cwd: o.cwd,
@@ -187,19 +249,33 @@ async function openTab(o: OpenOpts): Promise<Tab | null> {
     args: o.args,
   };
   tab.title = tabLabel(tab);
+  // Clicking a pane focuses it.
+  view.pane.addEventListener('mousedown', () => S.active !== tab && S.tabs.includes(tab) && activate(tab), true);
   S.tabs.push(tab);
-  const activateIt = o.activate !== false || !S.active;
-  if (activateIt) activate(tab);
-  else {
-    view.show();
-    view.hide();
-  }
-  renderTabs();
+  return tab;
+}
+
+function newGroup(tree: SplitNode<Tab>, focus: Tab): Group {
+  const g: Group = { key: nextKey++, tree, focus, zoomed: null, dividerEls: [] };
+  for (const p of groupPanes(g)) p.group = g;
+  S.groups.push(g);
+  return g;
+}
+
+/** Lay out a tab that is not on screen, so its panes know their size, then hide it again. */
+function sizeHidden(g: Group) {
+  layoutGroup(g);
+  hideGroup(g);
+}
+
+/** Print the logo and start the process in a pane that is already laid out. */
+async function startPane(tab: Tab, o: OpenOpts, animateIntro: boolean) {
+  const view = tab.view;
   if (S.settings.showLogo !== false) {
     if (introFits(view.cols, view.rows)) {
-      // Twirl once in the active tab, then settle into the header. Background tabs and
-      // reduced motion get the last frame straight away.
-      const animate = activateIt && !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      // Twirl once in the pane you are looking at, then settle into the header. Background panes
+      // and reduced motion get the last frame straight away.
+      const animate = animateIntro && !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
       tab.introBuf = [];
       tab.intro = playIntro((s) => view.write(s), view.cols, LOGO_SUBTITLE[o.kind], animate, () => {
         tab.intro = null;
@@ -232,7 +308,53 @@ async function openTab(o: OpenOpts): Promise<Tab | null> {
   persistTabs();
   if (S.tabs.length === 1) renderWelcome();
   deliverInbox();
+}
+
+async function openTab(o: OpenOpts): Promise<Tab | null> {
+  if (o.resumeId) {
+    const open = S.tabs.find((t) => t.sessionId === o.resumeId);
+    if (open) {
+      activate(open);
+      return open;
+    }
+  }
+  const tab = createPane(o);
+  const from = o.beside && S.tabs.includes(o.beside.pane) ? o.beside : null;
+  const activateIt = o.activate !== false || !S.active;
+  let g: Group;
+  if (from) {
+    g = from.pane.group;
+    g.tree = splitTree(g.tree, from.pane.leafId, from.dir, leaf(tab.leafId, tab), from.side);
+    g.zoomed = null;
+    tab.group = g;
+  } else g = newGroup(leaf(tab.leafId, tab), tab);
+  if (activateIt) activate(tab);
+  else if (S.active?.group === g) layoutGroup(g);
+  else sizeHidden(g);
+  renderTabs();
+  await startPane(tab, o, activateIt);
   return tab;
+}
+
+/** Reopen a tab saved with split panes, each pane resuming its own session. */
+async function openSavedSplit(r: SavedTab, activateIt: boolean) {
+  const opts = (p: SavedPane): OpenOpts => ({
+    kind: p.kind,
+    cwd: p.cwd,
+    resumeId: p.kind === 'shell' ? undefined : p.sessionId,
+    title: p.title,
+    args: p.args,
+  });
+  const saved = fromSaved<SavedPane, SavedPane>(r.split, (p) => (p && typeof p === 'object' ? (p as SavedPane) : null), newLeafId);
+  if (!saved || saved.kind === 'leaf') return openTab({ ...opts(saved ? saved.pane : r), activate: activateIt });
+  const tree = mapPanes(saved, (p, id) => createPane(opts(p), id));
+  const panes = leaves(tree).map((l) => l.pane);
+  const g = newGroup(tree, panes[Math.min(panes.length - 1, Math.max(0, r.focus || 0))]);
+  if (activateIt || !S.active) activate(g.focus);
+  else sizeHidden(g);
+  renderTabs();
+  const all = leaves(saved).map((l) => opts(l.pane));
+  for (let i = 0; i < panes.length; i++) await startPane(panes[i], all[i], false);
 }
 
 function errMsg(e: unknown): string {
@@ -240,12 +362,160 @@ function errMsg(e: unknown): string {
   return m.replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
 }
 
+// ---------------------------------------------------------------- split panes
+
+const pct = (n: number) => `${+(n * 100).toFixed(4)}%`;
+
+/** The panes of a tab that are on screen, with their rectangles (0..1 of the tab). */
+function visiblePanes(g: Group): LeafRect<Tab>[] {
+  if (g.zoomed && S.tabs.includes(g.zoomed)) return [{ id: g.zoomed.leafId, pane: g.zoomed, rect: { x: 0, y: 0, w: 1, h: 1 } }];
+  return splitLayout(g.tree);
+}
+
+/** Place and show a tab's panes and dividers. Panes fit themselves when their size changes. */
+function layoutGroup(g: Group) {
+  const shown = visiblePanes(g);
+  const on = new Set(shown.map((l) => l.pane));
+  // Hide first, so panes going off screen can give their GPU slot to ones coming on.
+  for (const p of groupPanes(g)) if (!on.has(p)) p.view.hide();
+  const multi = shown.length > 1;
+  for (const { pane, rect } of shown) {
+    const box = pane.view.pane;
+    const w = pct(rect.w);
+    const ht = pct(rect.h);
+    // The twirling ghost draws frames for one size: settle it before the pane changes size.
+    if (pane.intro && box.style.width && (box.style.width !== w || box.style.height !== ht)) pane.intro.finish();
+    box.style.left = pct(rect.x);
+    box.style.top = pct(rect.y);
+    box.style.width = w;
+    box.style.height = ht;
+    box.classList.toggle('edge-l', rect.x > 1e-6);
+    box.classList.toggle('edge-t', rect.y > 1e-6);
+    box.classList.toggle('unfocused', multi && pane !== g.focus);
+    if (pane.view.visible) pane.view.retryGpu();
+    else pane.view.show();
+  }
+  renderDividers(g, g.zoomed ? [] : splitDividers(g.tree));
+}
+
+function hideGroup(g: Group) {
+  for (const p of groupPanes(g)) p.view.hide();
+  for (const d of g.dividerEls) d.remove();
+  g.dividerEls = [];
+}
+
+function renderDividers(g: Group, list: Divider[]) {
+  for (const d of g.dividerEls) d.remove();
+  g.dividerEls = list.map((d) => {
+    const node = h('div.split-divider', { class: d.dir === 'h' ? 'dv-h' : 'dv-v', title: 'Drag to resize. Double-click to make panes equal.' });
+    if (d.dir === 'h') {
+      node.style.left = `calc(${pct(d.at)} - 3px)`;
+      node.style.top = pct(d.area.y);
+      node.style.height = pct(d.area.h);
+    } else {
+      node.style.top = `calc(${pct(d.at)} - 3px)`;
+      node.style.left = pct(d.area.x);
+      node.style.width = pct(d.area.w);
+    }
+    node.addEventListener('mousedown', (e) => dragDivider(e, g, d));
+    node.addEventListener('dblclick', () => equalizePanes(g));
+    el.panes.append(node);
+    return node;
+  });
+}
+
+function dragDivider(e: MouseEvent, g: Group, d: Divider) {
+  if (e.button !== 0) return;
+  e.preventDefault();
+  const box = el.panes.getBoundingClientRect();
+  const move = (ev: MouseEvent) => {
+    const r =
+      d.dir === 'h'
+        ? ((ev.clientX - box.left) / box.width - d.area.x) / d.area.w
+        : ((ev.clientY - box.top) / box.height - d.area.y) / d.area.h;
+    g.tree = setRatio(g.tree, d.path, r);
+    layoutGroup(g);
+  };
+  const up = () => {
+    window.removeEventListener('mousemove', move);
+    window.removeEventListener('mouseup', up);
+    document.body.classList.remove('resizing', 'resizing-v');
+    persistTabs();
+    S.active?.view.focus();
+  };
+  document.body.classList.add('resizing');
+  if (d.dir === 'v') document.body.classList.add('resizing-v');
+  window.addEventListener('mousemove', move);
+  window.addEventListener('mouseup', up);
+}
+
+/** Split the focused pane, starting a new pane of `kind` in the same folder. */
+function splitPane(dir: Dir, kind: TabKind = 'shell') {
+  const t = S.active;
+  if (!t) return newTab(kind);
+  return openTab({ kind, cwd: tabDir(t), beside: { pane: t, dir } });
+}
+
+/** From Claude, open Codex to the right in the same folder, and the reverse. From a shell, open Claude. */
+function openOtherAgentBeside() {
+  const t = S.active;
+  if (!t) return newTab('claude');
+  const running: TabKind = t.live ? (t.live.running ? 'claude' : t.kind === 'codex' ? 'codex' : 'shell') : t.kind;
+  const to: AgentKind = running === 'claude' ? 'codex' : 'claude';
+  return openTab({ kind: to, cwd: tabDir(t), beside: { pane: t, dir: 'h' } });
+}
+
+function focusDir(d: Direction) {
+  const t = S.active;
+  if (!t) return;
+  const id = nearest(t.group.tree, t.leafId, d);
+  const next = id ? groupPanes(t.group).find((p) => p.leafId === id) : undefined;
+  if (next) activate(next);
+}
+
+function toggleZoom() {
+  const t = S.active;
+  if (!t) return;
+  const g = t.group;
+  if (groupPanes(g).length < 2) {
+    g.zoomed = null;
+    return toast('Zoom works once the tab has more than one pane.', { ms: 2000 });
+  }
+  g.zoomed = g.zoomed === t ? null : t;
+  layoutGroup(g);
+  renderTabs();
+  t.view.focus();
+}
+
+function equalizePanes(g: Group | undefined = S.active?.group) {
+  if (!g) return;
+  g.tree = equalize(g.tree);
+  if (S.active?.group === g) layoutGroup(g);
+  persistTabs();
+}
+
+function resizePane(dir: Dir, delta: number) {
+  const t = S.active;
+  if (!t || t.group.zoomed) return;
+  const g = t.group;
+  g.tree = resizeSplit(g.tree, t.leafId, dir, delta);
+  layoutGroup(g);
+  persistTabs();
+}
+
+// ---------------------------------------------------------------- focus and closing
+
 function activate(tab: Tab | null) {
-  if (S.active && S.active !== tab) S.active.view.hide();
+  const g = tab?.group || null;
+  const prev = S.active?.group;
+  if (prev && prev !== g) hideGroup(prev);
   S.active = tab;
   api().setActiveTab(tab?.id || 0);
-  if (tab) {
-    tab.view.show();
+  if (tab && g) {
+    g.focus = tab;
+    // Moving to another pane leaves zoom, as in Ghostty.
+    if (g.zoomed && g.zoomed !== tab) g.zoomed = null;
+    layoutGroup(g);
     requestAnimationFrame(() => tab.view.focus());
   }
   el.welcome.classList.toggle('hidden', S.tabs.length > 0);
@@ -256,20 +526,10 @@ function activate(tab: Tab | null) {
   maybeUsageBanner();
 }
 
-async function closeTab(tab: Tab | null, force = false) {
-  if (!tab) return;
-  if (!force && tab.kind !== 'shell' && !tab.exited) {
-    const ok = await confirmDialog(
-      `Close ${AGENT_NAME[tab.kind]} tab?`,
-      `${AGENT_NAME[tab.kind]} is still running in ${shortPath(tab.cwd)}. Closing the tab stops it. You can resume the session later from the sidebar.`,
-      'Close tab',
-      true,
-    );
-    if (!ok) return;
-  }
+/** Stop a pane's process and drop its view. Does not touch its tab's tree. */
+function disposePane(tab: Tab) {
   const idx = S.tabs.indexOf(tab);
-  if (idx < 0) return;
-  S.tabs.splice(idx, 1);
+  if (idx >= 0) S.tabs.splice(idx, 1);
   if (tab.progress) {
     tab.progress = null;
     syncTaskbarProgress();
@@ -279,9 +539,48 @@ async function closeTab(tab: Tab | null, force = false) {
     api().kill(tab.id);
   }
   tab.view.dispose();
-  if (S.active === tab) {
-    S.active = null;
-    activate(S.tabs[Math.min(idx, S.tabs.length - 1)] || null);
+}
+
+/** Close one pane. The last pane in a tab closes the tab. */
+async function closeTab(tab: Tab | null, force = false) {
+  if (!tab || !S.tabs.includes(tab)) return;
+  const g = tab.group;
+  const many = groupPanes(g).length > 1;
+  if (!force && tab.kind !== 'shell' && !tab.exited) {
+    const what = many ? 'pane' : 'tab';
+    const ok = await confirmDialog(
+      `Close ${AGENT_NAME[tab.kind]} ${what}?`,
+      `${AGENT_NAME[tab.kind]} is still running in ${shortPath(tab.cwd)}. Closing the ${what} stops it. You can resume the session later from the sidebar.`,
+      `Close ${what}`,
+      true,
+    );
+    if (!ok || !S.tabs.includes(tab)) return;
+  }
+  // Focus moves to the pane that grows into the space, the closest one if several do.
+  let heir: Tab | undefined;
+  const sib = sibling(g.tree, tab.leafId);
+  if (sib) {
+    const near = new Set((['left', 'up', 'right', 'down'] as const).map((d) => nearest(g.tree, tab.leafId, d)));
+    const heirs = leaves(sib);
+    heir = (heirs.find((l) => near.has(l.id)) || heirs[0]).pane;
+  }
+  disposePane(tab);
+  const tree = removeLeaf(g.tree, tab.leafId);
+  if (tree) {
+    g.tree = tree;
+    if (g.zoomed === tab) g.zoomed = null;
+    if (g.focus === tab && heir) g.focus = heir;
+    if (S.active === tab) activate(g.focus);
+    else if (S.active?.group === g) layoutGroup(g);
+  } else {
+    const gi = S.groups.indexOf(g);
+    if (gi >= 0) S.groups.splice(gi, 1);
+    hideGroup(g);
+    if (S.active === tab) {
+      S.active = null;
+      const next = S.groups[Math.min(gi, S.groups.length - 1)];
+      activate(next ? next.focus : null);
+    }
   }
   if (!S.tabs.length) renderWelcome();
   renderTabs();
@@ -290,10 +589,30 @@ async function closeTab(tab: Tab | null, force = false) {
   deliverInbox();
 }
 
+/** Close a tab and every pane in it, asking once if an agent is still running in any of them. */
+async function closeGroup(g: Group | undefined) {
+  if (!g) return;
+  const panes = groupPanes(g);
+  if (panes.length === 1) return closeTab(panes[0]);
+  const running = panes.filter((p) => p.kind !== 'shell' && !p.exited);
+  if (running.length) {
+    const names = [...new Set(running.map((p) => AGENT_NAME[p.kind]))].join(' and ');
+    const ok = await confirmDialog(
+      `Close this tab and its ${panes.length} panes?`,
+      `${names} ${running.length === 1 ? 'is' : 'are'} still running here. Closing the tab stops ${running.length === 1 ? 'it' : 'them'}. You can resume sessions later from the sidebar.`,
+      'Close tab',
+      true,
+    );
+    if (!ok) return;
+  }
+  for (const p of panes) await closeTab(p, true);
+}
+
 function cycle(delta: number) {
-  if (!S.tabs.length) return;
-  const i = S.active ? S.tabs.indexOf(S.active) : 0;
-  activate(S.tabs[(i + delta + S.tabs.length) % S.tabs.length]);
+  const n = S.groups.length;
+  if (!n) return;
+  const i = S.active ? S.groups.indexOf(S.active.group) : 0;
+  activate(S.groups[(i + delta + n) % n].focus);
 }
 
 function onInput(tab: Tab, d: string) {
@@ -309,15 +628,21 @@ function onInput(tab: Tab, d: string) {
 
 async function restartTab(tab: Tab) {
   if (!tab.id) {
-    // Spawn never succeeded (bad folder etc.): start over with a fresh request.
-    const idx = S.tabs.indexOf(tab);
-    await closeTab(tab, true);
-    const t = await openTab({ kind: tab.kind, cwd: tab.cwd, resumeId: tab.sessionId, title: tab.fixedTitle });
-    if (t && idx >= 0) {
-      S.tabs.splice(S.tabs.indexOf(t), 1);
-      S.tabs.splice(Math.min(idx, S.tabs.length), 0, t);
-      renderTabs();
-    }
+    // Spawn never succeeded (bad folder etc.): start over with a fresh pane in the same place.
+    const g = tab.group;
+    const o: OpenOpts = { kind: tab.kind, cwd: tab.cwd, resumeId: tab.sessionId, title: tab.fixedTitle, args: tab.args };
+    const fresh = createPane(o, tab.leafId);
+    fresh.group = g;
+    g.tree = replaceLeaf(g.tree, tab.leafId, fresh);
+    if (g.focus === tab) g.focus = fresh;
+    if (g.zoomed === tab) g.zoomed = fresh;
+    const wasActive = S.active === tab;
+    disposePane(tab);
+    if (wasActive) activate(fresh);
+    else if (S.active?.group === g) layoutGroup(g);
+    else sizeHidden(g);
+    renderTabs();
+    await startPane(fresh, o, false);
     return;
   }
   tab.view.write('\r\n');
@@ -389,16 +714,13 @@ function computeStatus(t: Tab, now: number): Status {
   return now - t.lastOutput < 2000 ? 'working' : 'idle';
 }
 
-function blockedTabs(): Tab[] {
-  return S.tabs.filter((t) => t.status === 'blocked');
-}
-
-/** Show the next tab that needs input, after the one on screen. */
+/** Show the next pane that needs input, after the one on screen. */
 function nextBlocked() {
-  const list = blockedTabs();
+  const order = orderedPanes();
+  const list = order.filter((t) => t.status === 'blocked');
   if (!list.length) return toast('No tab needs input right now.', { ms: 2000 });
-  const i = S.active ? S.tabs.indexOf(S.active) : -1;
-  const after = list.find((t) => S.tabs.indexOf(t) > i) || list[0];
+  const i = S.active ? order.indexOf(S.active) : -1;
+  const after = list.find((t) => order.indexOf(t) > i) || list[0];
   activate(after);
 }
 
@@ -454,14 +776,20 @@ function syncTaskbarProgress() {
 function renderTabs() {
   clear(el.tabbar);
   const list = h('div.tabs');
-  S.tabs.forEach((t, i) => {
-    t.title = tabLabel(t);
+  S.groups.forEach((g, i) => {
+    const panes = groupPanes(g);
+    for (const p of panes) p.title = tabLabel(p);
+    // Label and status come from the focused pane, but a pane that needs input anywhere in the tab shows.
+    const t = g.focus;
+    const status: Status = t.status !== 'blocked' && panes.some((p) => p.status === 'blocked') ? 'blocked' : t.status;
+    const blocked = status === 'blocked' ? panes.find((p) => p.status === 'blocked') : undefined;
     const tip = [
       t.fixedTitle || t.title,
-      t.status === 'blocked' ? `Needs your input${t.agentState?.note ? `: ${truncate(t.agentState.note, 120)}` : ''}` : '',
-      t.status === 'done' ? 'Finished its turn' : '',
+      blocked ? `Needs your input${blocked.agentState?.note ? `: ${truncate(blocked.agentState.note, 120)}` : ''}` : '',
+      status === 'done' ? 'Finished its turn' : '',
       `${AGENT_NAME[t.kind]} in ${t.cwd}`,
       t.sessionId ? `Session ${t.sessionId}` : '',
+      panes.length > 1 ? `${panes.length} panes${g.zoomed ? ', one zoomed (Ctrl+Shift+Enter)' : ''}: ${panes.map((p) => AGENT_SHORT[p.kind]).join(', ')}` : '',
       i < 9 ? `Ctrl+${i + 1}` : '',
     ]
       .filter(Boolean)
@@ -469,38 +797,39 @@ function renderTabs() {
     const node = h(
       'div.tab',
       {
-        class: `kind-${t.kind} st-${t.status}${t === S.active ? ' active' : ''}`,
+        class: `kind-${t.kind} st-${status}${S.active?.group === g ? ' active' : ''}`,
         title: tip,
         onmousedown: (e: MouseEvent) => {
           if (e.button === 1) {
             e.preventDefault();
-            closeTab(t);
-          } else if (e.button === 0) activate(t);
+            closeGroup(g);
+          } else if (e.button === 0) activate(g.focus);
         },
       },
       h('span.dot'),
       h('span.tab-title', null, t.title),
+      panes.length > 1 ? h('span.tab-panes', { class: g.zoomed ? 'zoomed' : '' }, String(panes.length)) : null,
       t.progress
         ? h('span.tab-progress', {
             class: `pg-${PROGRESS_MODE[t.progress.state]}`,
             style: t.progress.state === 3 ? '' : `width:${Math.max(2, t.progress.percent)}%`,
           })
         : null,
-      t.status === 'idle' || t.status === 'starting' ? null : h('span.tab-status', null, STATUS_TEXT[t.status]),
+      status === 'idle' || status === 'starting' ? null : h('span.tab-status', null, STATUS_TEXT[status]),
       h(
         'button.tab-close',
         {
-          title: 'Close (Ctrl+Shift+W)',
+          title: panes.length > 1 ? 'Close the tab and its panes' : 'Close (Ctrl+Shift+W)',
           onmousedown: (e: MouseEvent) => e.stopPropagation(),
           onclick: (e: MouseEvent) => {
             e.stopPropagation();
-            closeTab(t);
+            closeGroup(g);
           },
         },
         '×',
       ),
     );
-    t.el = node;
+    for (const p of panes) p.el = node;
     list.append(node);
   });
   const waiting = S.tabs.filter((t) => t.status === 'blocked').length;
@@ -1183,6 +1512,7 @@ async function renderWelcome() {
     ['Ctrl+Shift+O', 'Go to anything'],
     ['Ctrl+Shift+P', 'Commands'],
     ['Ctrl+Shift+T', 'New shell tab'],
+    ['Ctrl+Shift+A', 'Other agent beside this one'],
     ['Ctrl+Shift+H', 'Hand off to the other agent'],
     ['Ctrl+Shift+M', 'Shared memory'],
     ['Ctrl+Shift+B', 'Toggle sidebar'],
@@ -1341,7 +1671,19 @@ const ACTIONS: Action[] = [
   { id: 'zoom-out', label: 'Smaller text in this tab', keys: 'Ctrl+-', run: () => S.active?.view.zoom(-1) },
   { id: 'zoom-reset', label: 'Reset text size in this tab', keys: 'Ctrl+0', run: () => S.active?.view.zoom(0) },
   { id: 'find', label: 'Find in terminal', keys: 'Ctrl+Shift+F', run: () => S.active?.view.openFind() },
-  { id: 'close-tab', label: 'Close tab', keys: 'Ctrl+Shift+W', run: () => closeTab(S.active) },
+  { id: 'split-right', label: 'Split pane right', keys: 'Ctrl+Shift+D', run: () => splitPane('h') },
+  { id: 'split-down', label: 'Split pane down', keys: 'Ctrl+Shift+E', run: () => splitPane('v') },
+  { id: 'agent-beside', label: 'Open the other agent beside this one', keys: 'Ctrl+Shift+A', run: () => openOtherAgentBeside() },
+  { id: 'split-claude', label: 'Split right with Claude Code', keys: '', run: () => splitPane('h', 'claude') },
+  { id: 'split-codex', label: 'Split right with Codex', keys: '', run: () => splitPane('h', 'codex') },
+  { id: 'pane-zoom', label: 'Zoom pane (toggle)', keys: 'Ctrl+Shift+Enter', run: () => toggleZoom() },
+  { id: 'pane-equalize', label: 'Make panes equal size', keys: '', run: () => equalizePanes() },
+  { id: 'focus-left', label: 'Focus pane to the left', keys: 'Ctrl+Alt+Left', run: () => focusDir('left') },
+  { id: 'focus-right', label: 'Focus pane to the right', keys: 'Ctrl+Alt+Right', run: () => focusDir('right') },
+  { id: 'focus-up', label: 'Focus pane above', keys: 'Ctrl+Alt+Up', run: () => focusDir('up') },
+  { id: 'focus-down', label: 'Focus pane below', keys: 'Ctrl+Alt+Down', run: () => focusDir('down') },
+  { id: 'close-pane', label: 'Close pane', keys: 'Ctrl+Shift+W', run: () => closeTab(S.active) },
+  { id: 'close-tab', label: 'Close tab and all its panes', keys: '', run: () => closeGroup(S.active?.group) },
   { id: 'restart-tab', label: 'Restart tab', keys: '', run: () => S.active && (S.active.exited ? restartTab(S.active) : toast('The tab is still running.')) },
   { id: 'refresh', label: 'Refresh projects and sessions', keys: '', run: () => refreshSidebar() },
   { id: 'reveal', label: 'Open project folder', keys: '', run: () => api().openPath(currentProject()) },
@@ -1352,6 +1694,18 @@ const KEYS: Record<string, () => void> = {
   'ctrl+shift+b': toggleSidebar,
   'ctrl+shift+t': () => newTab('shell'),
   'ctrl+shift+w': () => closeTab(S.active),
+  'ctrl+shift+d': () => splitPane('h'),
+  'ctrl+shift+e': () => splitPane('v'),
+  'ctrl+shift+a': () => openOtherAgentBeside(),
+  'ctrl+shift+enter': toggleZoom,
+  'ctrl+alt+arrowleft': () => focusDir('left'),
+  'ctrl+alt+arrowright': () => focusDir('right'),
+  'ctrl+alt+arrowup': () => focusDir('up'),
+  'ctrl+alt+arrowdown': () => focusDir('down'),
+  'ctrl+shift+alt+arrowleft': () => resizePane('h', -0.05),
+  'ctrl+shift+alt+arrowright': () => resizePane('h', 0.05),
+  'ctrl+shift+alt+arrowup': () => resizePane('v', -0.05),
+  'ctrl+shift+alt+arrowdown': () => resizePane('v', 0.05),
   'ctrl+tab': () => cycle(1),
   'ctrl+shift+tab': () => cycle(-1),
   'ctrl+pagedown': () => cycle(1),
@@ -1370,8 +1724,8 @@ const KEYS: Record<string, () => void> = {
 };
 for (let i = 1; i <= 9; i++) {
   KEYS[`ctrl+${i}`] = () => {
-    const t = i === 9 ? S.tabs[S.tabs.length - 1] : S.tabs[i - 1];
-    if (t) activate(t);
+    const g = i === 9 ? S.groups[S.groups.length - 1] : S.groups[i - 1];
+    if (g) activate(g.focus);
   };
 }
 
@@ -1400,8 +1754,8 @@ const ctx: Ctx = {
   settings: () => S.settings,
   applySettings(s: Settings) {
     const fontChanged = s.fontFamily !== S.settings.fontFamily || s.fontSize !== S.settings.fontSize;
-    S.settings = s;
     const gpuChanged = (s.gpu !== false) !== (S.settings.gpu !== false);
+    S.settings = s;
     if (fontChanged) for (const t of S.tabs) t.view.setFont(s.fontFamily, s.fontSize);
     if (gpuChanged) for (const t of S.tabs) t.view.setGpu(s.gpu !== false);
     refreshSidebar();
@@ -1416,7 +1770,10 @@ const ctx: Ctx = {
   resumeSession,
   focusTerminal: () => S.active?.view.focus(),
   memoryEl: el.memory,
-  onLayout: () => S.active?.view.fit(),
+  onLayout: () => {
+    const g = S.active?.group;
+    if (g) for (const l of visiblePanes(g)) l.pane.view.fit();
+  },
 };
 
 // ---------------------------------------------------------------- boot
@@ -1469,7 +1826,8 @@ async function boot() {
   if (restore.length) {
     for (let i = 0; i < restore.length; i++) {
       const r = restore[i];
-      await openTab({ kind: r.kind, cwd: r.cwd, resumeId: r.kind === 'shell' ? undefined : r.sessionId, title: r.title, args: r.args, activate: i === 0 });
+      if (r.split) await openSavedSplit(r, i === 0);
+      else await openTab({ kind: r.kind, cwd: r.cwd, resumeId: r.kind === 'shell' ? undefined : r.sessionId, title: r.title, args: r.args, activate: i === 0 });
     }
   } else if (S.init.smoke) {
     await smokeScene(S.init.smokeScene.split(',').filter(Boolean));
@@ -1575,6 +1933,21 @@ async function smokeScene(scenes: string[]) {
     const t = await openTab({ kind: 'shell', cwd: S.init.home });
     await new Promise((r) => setTimeout(r, 2500));
     if (t?.id) api().write(t.id, "printf '\\033]9;4;1;60\\007'\r");
+    return;
+  }
+  if (scenes.includes('split')) {
+    // Two shell panes side by side, and a third below on the right.
+    const home = S.init.home;
+    const left = await openTab({ kind: 'shell', cwd: home });
+    const right = left ? await openTab({ kind: 'shell', cwd: home, beside: { pane: left, dir: 'h' } }) : null;
+    const below = right ? await openTab({ kind: 'shell', cwd: home, beside: { pane: right, dir: 'v' } }) : null;
+    if (left) activate(left);
+    const say = (t: Tab | null, text: string) => t?.id && api().write(t.id, text);
+    setTimeout(() => {
+      say(left, 'echo left; echo baton-smoke-ok\r');
+      say(right, 'echo right top\r');
+      say(below, 'echo right bottom\r');
+    }, 900);
     return;
   }
   if (scenes.includes('intro')) {

@@ -1312,6 +1312,49 @@ body.sidebar-hidden #sb-resizer {
   flex-direction: column;
   background: var(--bg);
 }
+/* Split panes: a 1px line between panes, a wider invisible handle to drag it, and unfocused panes dimmed. */
+.pane.edge-l {
+  border-left: 1px solid var(--line-2);
+}
+.pane.edge-t {
+  border-top: 1px solid var(--line-2);
+}
+.pane.unfocused {
+  opacity: 0.7;
+}
+.split-divider {
+  position: absolute;
+  z-index: 5;
+}
+.split-divider.dv-h {
+  width: 7px;
+  cursor: col-resize;
+}
+.split-divider.dv-v {
+  height: 7px;
+  cursor: row-resize;
+}
+.split-divider:hover {
+  background: #b77fe833;
+}
+body.resizing.resizing-v {
+  cursor: row-resize;
+}
+.tab-panes {
+  flex: none;
+  min-width: 16px;
+  padding: 0 4px;
+  border: 1px solid var(--line-2);
+  border-radius: 3px;
+  font-size: 10px;
+  line-height: 14px;
+  text-align: center;
+  color: var(--fg-dim);
+}
+.tab-panes.zoomed {
+  border-color: var(--accent);
+  color: var(--accent);
+}
 .term-host {
   flex: 1;
   min-height: 0;

@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { batonDir } from './paths';
 import { readJson, writeJson } from './util';
+import { fromSaved, leaves, toSaved, type SavedNode } from './splits';
 
 export type HandoffMode = 'off' | 'ask' | 'auto';
 /** When to show a desktop alert for a tab that needs input or finished: unfocused = only when you aren't looking at it. */
@@ -90,13 +91,64 @@ export interface State {
   tabs: SavedTab[];
 }
 
-export interface SavedTab {
+/** One terminal pane: what to start in it, and the session to resume. */
+export interface SavedPane {
   kind: 'claude' | 'codex' | 'shell';
   cwd: string;
   sessionId?: string;
   title?: string;
   /** Claude flags kept from the running session (e.g. --model opus). */
   args?: string[];
+}
+
+/**
+ * A tab. The pane fields describe its focused pane, so a tab saved with splits still opens
+ * as one pane in an older Baton, and a tab saved by an older Baton (no `split`) opens as one pane.
+ */
+export interface SavedTab extends SavedPane {
+  /** Split panes in this tab, when there are two or more. */
+  split?: SavedNode<SavedPane>;
+  /** Which pane had focus, counted in reading order. */
+  focus?: number;
+}
+
+const TAB_KINDS = new Set(['claude', 'codex', 'shell']);
+
+/**
+ * Check a tab read from state.json or sent by the window. `keepPane` can reject a pane (a folder
+ * that is gone); `cleanArgs` filters Claude flags. Bad panes inside a split are dropped and the
+ * split collapses around them. Returns null when nothing usable is left.
+ */
+export function cleanSavedTab(
+  raw: unknown,
+  opts: { keepPane?: (p: SavedPane) => boolean; cleanArgs?: (args: string[]) => string[] } = {},
+): SavedTab | null {
+  const pane = (r: unknown): SavedPane | null => {
+    if (!r || typeof r !== 'object') return null;
+    const t = r as Record<string, unknown>;
+    if (typeof t.kind !== 'string' || !TAB_KINDS.has(t.kind) || typeof t.cwd !== 'string' || !t.cwd) return null;
+    const kind = t.kind as SavedPane['kind'];
+    const args = kind === 'claude' && Array.isArray(t.args) ? t.args.filter((a): a is string => typeof a === 'string') : undefined;
+    const p: SavedPane = {
+      kind,
+      cwd: t.cwd,
+      sessionId: typeof t.sessionId === 'string' && /^[\w.-]{1,200}$/.test(t.sessionId) ? t.sessionId : undefined,
+      title: typeof t.title === 'string' ? t.title.slice(0, 200) : undefined,
+      args: args ? (opts.cleanArgs ? opts.cleanArgs(args) : args).slice(0, 40) : undefined,
+    };
+    return opts.keepPane && !opts.keepPane(p) ? null : p;
+  };
+  const top = pane(raw);
+  const r = raw as { split?: unknown; focus?: unknown } | null;
+  const tree = r && typeof r === 'object' && r.split ? fromSaved<SavedPane, SavedPane>(r.split, pane, () => '') : null;
+  if (tree && tree.kind === 'split') {
+    const panes = leaves(tree);
+    const focus = typeof r!.focus === 'number' && Number.isInteger(r!.focus) ? Math.min(panes.length - 1, Math.max(0, r!.focus)) : 0;
+    return { ...panes[focus].pane, split: toSaved(tree, (p) => p), focus };
+  }
+  // One pane left of a split, or an old single tab.
+  if (tree) return tree.pane;
+  return top;
 }
 
 export function stateFile(): string {

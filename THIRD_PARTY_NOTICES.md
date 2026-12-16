@@ -12,6 +12,7 @@ rewritten in TypeScript from how Ghostty does them, keeping its numbers where th
 - Clipboard over OSC 52: writes allowed, reads refused (Ghostty's `clipboard-read` / `clipboard-write`).
 - OSC 9;4 progress shown on the tab and the taskbar (Ghostty `src/terminal/osc/parsers/osc9.zig`).
 - Font zoom keys and a global show/hide hotkey (Ghostty's font size actions and quick terminal).
+- Split panes: the split tree (focus by direction, equalize, resize, zoom) is a TypeScript port of Ghostty `src/datastruct/split_tree.zig`, in `src/core/splits.ts`.
 
 Ghostty's license:
 

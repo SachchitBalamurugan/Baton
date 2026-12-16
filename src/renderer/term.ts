@@ -46,6 +46,8 @@ export interface TermHandlers {
 
 // Chromium keeps only about 16 WebGL contexts per page. Like Ghostty, which frees GPU resources for
 // surfaces that aren't on screen, only the most recently shown tabs keep their GPU renderer.
+// Split panes that are on screen count too: past the cap, extra visible panes draw with the DOM
+// renderer until a GPU slot frees up.
 const MAX_GPU_VIEWS = 6;
 const gpuViews: TermView[] = [];
 let webglBroken = false;
@@ -223,8 +225,19 @@ export class TermView {
     if (!on) this.detachGpu();
   }
 
+  /** Try the GPU renderer again for a pane that is on screen (a slot may have freed up). */
+  retryGpu() {
+    if (this.visible) this.attachGpu();
+  }
+
   private attachGpu() {
     if (this.webgl || !this.gpu || webglBroken) return;
+    // Make room by dropping the GPU renderer of views that are off screen, oldest first.
+    while (gpuViews.length >= MAX_GPU_VIEWS) {
+      const old = gpuViews.find((v) => !v.visible);
+      if (!old) return; // every GPU slot is on screen: this one stays on the DOM renderer
+      old.detachGpu();
+    }
     try {
       const addon = new WebglAddon();
       addon.onContextLoss(() => {
@@ -242,11 +255,6 @@ export class TermView {
     const i = gpuViews.indexOf(this);
     if (i >= 0) gpuViews.splice(i, 1);
     gpuViews.push(this);
-    while (gpuViews.length > MAX_GPU_VIEWS) {
-      const old = gpuViews.find((v) => !v.visible);
-      if (!old) break;
-      old.detachGpu();
-    }
   }
 
   private detachGpu() {

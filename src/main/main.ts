@@ -18,7 +18,7 @@ import { batonDir, homeDir } from '../core/paths';
 import { hideProject, listProjects, pinProject, unpinProject, type Project } from '../core/projects';
 import { findSession, listSessions } from '../core/sessions';
 import { isAccelerator } from '../core/accel';
-import { loadSettings, loadState, saveSettings, saveState, settingsFile, type SavedTab, type Settings } from '../core/settings';
+import { cleanSavedTab, loadSettings, loadState, saveSettings, saveState, settingsFile, type SavedTab, type Settings } from '../core/settings';
 import type { AgentKind, SessionInfo, TabKind } from '../core/types';
 import { allUsage, otherAgent, shouldOfferHandoff, usageHistory, type UsageHistory } from '../core/usage';
 import { readJson, writeJson } from '../core/util';
@@ -357,7 +357,9 @@ function registerIpc() {
     const settings = loadSettings();
     let restore: SavedTab[] = [];
     if (settings.restoreTabs && (!SMOKE || /restore/.test(process.env.BATON_SMOKE_SCENE || ''))) {
-      restore = (loadState().tabs || []).filter((t) => t && KINDS.has(t.kind) && typeof t.cwd === 'string' && fs.existsSync(t.cwd));
+      restore = (loadState().tabs || [])
+        .map((t) => cleanSavedTab(t, { keepPane: (p) => fs.existsSync(p.cwd), cleanArgs: keepClaudeFlags }))
+        .filter((t): t is SavedTab => !!t);
     }
     for (const p of cached('projects', 5000, listProjects)) {
       try {
@@ -577,15 +579,9 @@ function registerIpc() {
   ipcMain.on('state:tabs', (e, tabs: unknown) => {
     if (!win || e.sender !== win.webContents || !Array.isArray(tabs)) return;
     lastTabs = tabs
-      .filter((t): t is SavedTab => !!t && typeof t === 'object' && KINDS.has((t as SavedTab).kind) && typeof (t as SavedTab).cwd === 'string')
       .slice(0, 50)
-      .map((t) => ({
-        kind: t.kind,
-        cwd: t.cwd,
-        sessionId: typeof t.sessionId === 'string' && /^[\w.-]{1,200}$/.test(t.sessionId) ? t.sessionId : undefined,
-        title: typeof t.title === 'string' ? t.title.slice(0, 200) : undefined,
-        args: t.kind === 'claude' && Array.isArray(t.args) ? keepClaudeFlags(t.args.filter((a): a is string => typeof a === 'string')).slice(0, 40) : undefined,
-      }));
+      .map((t) => cleanSavedTab(t, { cleanArgs: keepClaudeFlags }))
+      .filter((t): t is SavedTab => !!t);
   });
   handle('clipboard:read', () => clipboard.readText());
   handle('clipboard:write', (text: unknown) => clipboard.writeText(str(text, 16 * 1024 * 1024)));

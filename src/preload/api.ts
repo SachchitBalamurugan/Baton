@@ -4,7 +4,7 @@
  */
 import type { Project } from '../core/projects';
 import type { MemoryEntry } from '../core/memory';
-import type { Settings, SavedTab } from '../core/settings';
+import type { Settings, SavedPane, SavedTab } from '../core/settings';
 import type { AgentUsage, UsageHistory, UsageDay, UsageTopProject, UsageTopSession } from '../core/usage';
 import type { LimitMatch } from '../core/detect';
 import type { AgentKind, SessionInfo, TabKind } from '../core/types';
@@ -13,7 +13,7 @@ import type { InboxMessage } from '../core/inbox';
 import type { WorktreeEntry, SetupResult } from '../core/git';
 
 export type { WorktreeEntry, SetupResult };
-export type { Project, MemoryEntry, Settings, SavedTab, AgentUsage, LimitMatch, AgentKind, SessionInfo, TabKind, UsageHistory, UsageDay, UsageTopProject, UsageTopSession, InboxMessage };
+export type { Project, MemoryEntry, Settings, SavedPane, SavedTab, AgentUsage, LimitMatch, AgentKind, SessionInfo, TabKind, UsageHistory, UsageDay, UsageTopProject, UsageTopSession, InboxMessage };
 
 export interface SpawnRequest {
   kind: TabKind;

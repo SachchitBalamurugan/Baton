@@ -22,6 +22,7 @@ These are from Baton's test mode with made-up projects.
 ## What it does
 
 - **Projects and sessions.** The sidebar lists every folder Claude Code or Codex has worked in, with each session's first prompt, git branch and age. Click a session to resume it in a tab (`claude --resume <id>` or `codex resume <id>`), or start a new Claude, Codex or shell tab in that folder. Pin folders that no agent has touched yet.
+- **Split panes.** Run Claude Code and Codex side by side in one tab, Ghostty style. Ctrl+Shift+D splits right and Ctrl+Shift+E splits down, each opening a shell in the same folder. Ctrl+Shift+A opens the other agent beside the one you're in: Codex next to Claude, Claude next to Codex, or Claude next to a shell. Drag a divider to resize (double-click it, or run Make panes equal size from Ctrl+Shift+P, to even them out), move between panes with Ctrl+Alt+Arrow, and zoom one pane to fill the tab with Ctrl+Shift+Enter. The pane you're typing in is bright and the others dim. The tab shows the focused pane's name and status, plus a small count of its panes, and splits come back with each pane resuming its own session.
 - **Tabs that come back.** Open tabs are saved and restored when Baton starts again, and agent tabs resume their own session.
 - **Go to anything and commands.** Ctrl+Shift+O searches projects and sessions. Ctrl+Shift+P runs commands.
 - **Tab status and alerts.** Each tab shows starting, working, idle, Needs input, done, limit or exited. When Claude Code asks for permission or Codex asks for an approval, the tab turns peach and says Needs input; when a turn finishes it says done. Typing in the tab clears it. A chip in the tab bar counts the tabs that need input and jumps to the next one. Baton also shows a desktop alert and flashes the taskbar when you aren't looking at that tab (Settings, Desktop alerts: when I'm not looking, always or off).
@@ -140,7 +141,13 @@ Add `--json` to projects, sessions, memory, usage and inbox for scripts.
 | Ctrl+Shift+O | Go to anything |
 | Ctrl+Shift+P | Commands |
 | Ctrl+Shift+T | New shell tab |
-| Ctrl+Shift+W | Close tab |
+| Ctrl+Shift+W | Close pane (the last pane closes the tab) |
+| Ctrl+Shift+D | Split pane right |
+| Ctrl+Shift+E | Split pane down |
+| Ctrl+Shift+A | Open the other agent beside this one |
+| Ctrl+Alt+Arrow | Focus the pane in that direction |
+| Ctrl+Alt+Shift+Arrow | Move the divider of this pane |
+| Ctrl+Shift+Enter | Zoom this pane (toggle) |
 | Ctrl+Shift+H | Hand off to the other agent |
 | Ctrl+Shift+M | Shared memory |
 | Ctrl+Shift+F | Find in terminal |
