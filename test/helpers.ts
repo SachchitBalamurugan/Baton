@@ -4,7 +4,8 @@ import path from 'node:path';
 
 /** A throwaway home folder with fake Claude Code and Codex transcripts. */
 export function makeHome(): { home: string; project: string; claudeId: string; codexId: string; cleanup(): void } {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'baton-test-'));
+  // Long path form: Windows temp dirs can come back as 8.3 short names (RUNNER~1), which git expands.
+  const home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'baton-test-')));
   const project = path.join(home, 'code', 'demo-app');
   fs.mkdirSync(project, { recursive: true });
   process.env.BATON_TEST_HOME = home;

@@ -74,7 +74,7 @@ test('setup adds the hook once and keeps existing settings', () => {
   assert.equal(addClaudeHooks(a.next, 'node /x/baton/bin/baton.js hook claude').changed, false);
 });
 
-test('starts agents inside the shell so quitting leaves the prompt', () => {
+test('starts agents inside the shell so quitting leaves the prompt', { skip: process.platform === 'win32' && 'posix PATH lookup' }, () => {
   const h = makeHome();
   try {
     const bin = path.join(h.home, 'bin');
