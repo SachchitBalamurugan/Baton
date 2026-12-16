@@ -88,3 +88,27 @@ export function confirmDialog(title: string, body: string, okLabel = 'OK', dange
     ok.focus();
   });
 }
+
+/** Ask for one line of text. Resolves to the trimmed text, or null when cancelled or empty. */
+export function promptDialog(title: string, body: string, opts: { placeholder?: string; okLabel?: string; value?: string } = {}): Promise<string | null> {
+  return new Promise((resolve) => {
+    let result: string | null = null;
+    const input = h('input.input', { placeholder: opts.placeholder || '', value: opts.value || '', spellcheck: false });
+    const submit = () => {
+      const v = input.value.trim();
+      if (!v) return input.focus();
+      result = v;
+      m.close();
+    };
+    const content = h(
+      'form.confirm',
+      { onsubmit: (e: Event) => (e.preventDefault(), submit()) },
+      h('h3', null, title),
+      body ? h('p', null, body) : null,
+      input,
+      h('div.row-end', null, h('button.btn', { type: 'button', onclick: () => m.close() }, 'Cancel'), h('button.btn.btn-primary', { type: 'submit' }, opts.okLabel || 'OK')),
+    );
+    const m = modal(content, { cls: 'modal-small', onClose: () => resolve(result) });
+    input.focus();
+  });
+}

@@ -190,6 +190,7 @@ export async function openSettings(ctx: Ctx) {
   const inShell = h('input', { type: 'checkbox', checked: s.agentInShell !== false });
   const roots = h('textarea.input', { rows: 3, spellcheck: false, placeholder: 'One folder per line' });
   roots.value = s.projectRoots.join('\n');
+  const wtSetup = text(s.worktreeSetup || '', 'e.g. npm install');
 
   const splitArgs = (v: string) => v.match(/"[^"]*"|'[^']*'|\S+/g)?.map((a) => a.replace(/^(["'])(.*)\1$/, '$2')) || [];
 
@@ -210,6 +211,7 @@ export async function openSettings(ctx: Ctx) {
       showLogo: logo.checked,
       agentInShell: inShell.checked,
       projectRoots: roots.value.split(/\r?\n/).map((x) => x.trim()).filter(Boolean),
+      worktreeSetup: wtSetup.value.trim(),
     };
     try {
       const next = await api().saveSettings(patch);
@@ -248,6 +250,7 @@ export async function openSettings(ctx: Ctx) {
       h('div.group', null,
         h('h4', null, 'Projects'),
         field('Project roots', roots, 'Sub-folders of these show up as projects.'),
+        field('Isolated worktree setup command', wtSetup, 'Runs in each new worktree, for example npm install. Empty = none.'),
       ),
     ),
     h('div.row-end', null, h('button.btn', { type: 'button', onclick: () => m.close() }, 'Cancel'), h('button.btn.btn-primary', { type: 'submit' }, 'Save')),
