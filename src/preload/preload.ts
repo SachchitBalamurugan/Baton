@@ -28,6 +28,10 @@ const api: BatonApi = {
   handoff: (tabId, reason) => ipcRenderer.invoke('handoff', tabId, reason),
   usage: () => ipcRenderer.invoke('usage'),
 
+  worktreeCreate: (repo, name) => ipcRenderer.invoke('worktree:create', { repo, name }),
+  worktreeList: (repo) => ipcRenderer.invoke('worktree:list', repo),
+  worktreeRemove: (path, force) => ipcRenderer.invoke('worktree:remove', { path, force: !!force }),
+
   memory: (project) => ipcRenderer.invoke('memory:get', project),
   memoryAdd: (scope, text, project) => ipcRenderer.invoke('memory:add', scope, text, project),
   memoryRemove: (scope, id, project) => ipcRenderer.invoke('memory:remove', scope, id, project),

@@ -34,6 +34,8 @@ export interface Settings {
   showLogo: boolean;
   /** Run agents inside your shell, so quitting one leaves you at the prompt in the same folder. */
   agentInShell: boolean;
+  /** Command to run in each new isolated worktree, e.g. "npm install". Empty = none. */
+  worktreeSetup: string;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -52,6 +54,7 @@ export const DEFAULT_SETTINGS: Settings = {
   restoreTabs: true,
   showLogo: true,
   agentInShell: true,
+  worktreeSetup: '',
 };
 
 export function settingsFile(): string {

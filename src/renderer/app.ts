@@ -12,7 +12,7 @@ import type {
 } from '../preload/api';
 import { openPalette, openSettings, renderMemory, toggleMemory, memoryOpen, type Action, type Ctx } from './panels';
 import { TermView } from './term';
-import { anyModalOpen, confirmDialog, toast } from './ui';
+import { anyModalOpen, confirmDialog, promptDialog, toast } from './ui';
 import { AGENT_BADGE, AGENT_NAME, AGENT_SHORT, api, baseName, clear, fmtAgo, h, sameDir, setHome, shortPath, truncate } from './util';
 import { logoText } from './logo';
 
@@ -397,6 +397,72 @@ function renderTabs() {
 
 function newTab(kind: TabKind, cwd = currentProject()) {
   return openTab({ kind, cwd });
+}
+
+// ---------------------------------------------------------------- isolated worktrees
+
+/** Is folder `c` the folder `p` or inside it? */
+function insideDir(c: string, p: string): boolean {
+  const n = (s: string) => {
+    let t = s.replace(/[\\/]+$/, '');
+    if (/^[a-zA-Z]:/.test(t) || t.includes('\\')) t = t.replace(/\//g, '\\').toLowerCase();
+    return t;
+  };
+  const a = n(c);
+  const b = n(p);
+  return a === b || a.startsWith(b + '/') || a.startsWith(b + '\\');
+}
+
+async function newIsolatedTab(kind: AgentKind) {
+  const repo = currentProject();
+  const name = await promptDialog(
+    `New isolated ${AGENT_NAME[kind]} tab`,
+    `Makes a git worktree on its own branch, so this agent can't overwrite work in ${shortPath(repo)} or in other tabs.`,
+    { placeholder: 'Short task name, like fix login bug', okLabel: 'Create' },
+  );
+  if (!name) return;
+  if (S.settings.worktreeSetup) toast(`Setting up the worktree (${S.settings.worktreeSetup})…`, { ms: 4000 });
+  try {
+    const w = await api().worktreeCreate(repo, name);
+    await openTab({ kind, cwd: w.path });
+    refreshSidebar();
+    const copied = w.copied.length ? `, copied ${w.copied.length} file${w.copied.length === 1 ? '' : 's'} from .worktreeinclude` : '';
+    toast(`Working in ${w.name} on branch ${w.branch}${copied}.`, { tone: 'ok', ms: 5000 });
+    if (w.setup && !w.setup.ok) toast(`The setup command failed: ${w.setup.command}. The worktree is ready anyway.`, { tone: 'warn', ms: 9000 });
+  } catch (e) {
+    toast(`Couldn't make a worktree: ${errMsg(e)}`, { tone: 'error', ms: 8000 });
+  }
+}
+
+async function archiveWorktree() {
+  const cwd = currentProject();
+  let list;
+  try {
+    list = await api().worktreeList(cwd);
+  } catch (e) {
+    return toast(`This folder is not in a git repository: ${errMsg(e)}`, { tone: 'warn' });
+  }
+  const w = list.find((x) => x.baton && insideDir(cwd, x.path));
+  if (!w) return toast('This tab is not in an isolated worktree.', { tone: 'warn' });
+  const tabs = S.tabs.filter((t) => insideDir(t.cwd, w.path));
+  const changes = w.changes || 0;
+  const branch = w.branch ? ` The branch ${w.branch} stays, so you can merge it or check it out later.` : '';
+  const tabNote = tabs.length ? ` ${tabs.length} tab${tabs.length === 1 ? '' : 's'} open in it will close.` : '';
+  const body = changes
+    ? `${w.name} has ${changes} uncommitted change${changes === 1 ? '' : 's'}. Archiving deletes ${changes === 1 ? 'it' : 'them'} for good.${branch}${tabNote}`
+    : `Removes the folder ${shortPath(w.path)}.${branch}${tabNote}`;
+  const ok = await confirmDialog('Archive this worktree?', body, changes ? 'Archive anyway' : 'Archive', changes > 0);
+  if (!ok) return;
+  for (const t of tabs) await closeTab(t, true);
+  if (tabs.length) await new Promise((r) => setTimeout(r, 400)); // let the processes let go of the folder
+  try {
+    await api().worktreeRemove(w.path, changes > 0);
+    if (S.selected && insideDir(S.selected, w.path)) S.selected = list[0]?.path || null;
+    refreshSidebar();
+    toast(`Archived ${w.name}.${w.branch ? ` Branch ${w.branch} is kept.` : ''}`, { tone: 'ok', ms: 5000 });
+  } catch (e) {
+    toast(`Couldn't archive: ${errMsg(e)}`, { tone: 'error', ms: 8000 });
+  }
 }
 
 // ---------------------------------------------------------------- banners & handoff
@@ -856,6 +922,9 @@ function keyId(e: KeyboardEvent): string {
 const ACTIONS: Action[] = [
   { id: 'new-claude', label: 'New Claude Code tab', keys: '', run: () => newTab('claude') },
   { id: 'new-codex', label: 'New Codex tab', keys: '', run: () => newTab('codex') },
+  { id: 'new-claude-isolated', label: 'New isolated Claude tab…', keys: '', run: () => newIsolatedTab('claude') },
+  { id: 'new-codex-isolated', label: 'New isolated Codex tab…', keys: '', run: () => newIsolatedTab('codex') },
+  { id: 'archive-worktree', label: 'Archive this worktree', keys: '', run: () => archiveWorktree() },
   { id: 'new-shell', label: 'New shell tab', keys: 'Ctrl+Shift+T', run: () => newTab('shell') },
   { id: 'handoff', label: 'Hand off to the other agent', keys: 'Ctrl+Shift+H', run: () => handoff() },
   { id: 'memory', label: 'Toggle shared memory', keys: 'Ctrl+Shift+M', run: () => toggleMemory(ctx) },

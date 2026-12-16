@@ -14,6 +14,18 @@ Baton is a desktop app (Electron, xterm.js, ConPTY through node-pty) plus a `bat
 - **Usage meters.** The status bar shows how much of each agent's usage window is gone.
 - **Handoff.** When an agent hits its limit (or gets close), Baton offers to hand off. A handoff writes a brief to `.baton/handoffs/` with the original task, where the work stopped, the recent conversation, the files changed, the git state and the shared memory, then opens the other agent in the same folder with a prompt to read that brief and continue. Set the handoff to ask, automatic or off in Settings.
 
+## Parallel work with worktrees
+
+Two agents in one folder will overwrite each other's edits. An isolated tab gives each task its own copy of the repo: a git worktree at `.baton/worktrees/<name>` on a new branch `baton/<name>`, made from your current commit.
+
+- In the app, run **New isolated Claude tab…** or **New isolated Codex tab…** from the command palette (Ctrl+Shift+P) and give the task a short name. The tab opens in the new folder, and the folder shows up as its own project.
+- When the work is merged, run **Archive this worktree** from a tab inside it. It removes the folder and keeps the branch. If there are uncommitted changes it tells you first.
+- From the command line: `baton worktree new fix-login --agent claude`, `baton worktree list`, `baton worktree rm fix-login` (add `--force` to drop uncommitted changes).
+- Files git does not track, like `.env`, are not in a new worktree. List the ones to copy in a `.worktreeinclude` file at the repo root, one pattern per line (`.env`, `config/*.local.json`, `secrets/`).
+- Set `worktreeSetup` in settings (for example `npm install`) to run a command in each new worktree.
+
+`.baton/worktrees/` is added to `.git/info/exclude`, so the worktrees never show up in `git status`.
+
 ## What is detected and what is estimated
 
 | | How Baton knows | Accuracy |
@@ -75,6 +87,8 @@ baton memory rm <id>
 baton memory search <q>
 baton memory link | unlink
 baton usage                usage for both agents
+baton worktree new <name> [--agent claude|codex]
+baton worktree list | rm <name> [--force]
 baton handoff [--from claude] [--reason ...] [--no-start]
 baton setup [--dry-run]
 baton mcp                  MCP server on stdio (agents start this)

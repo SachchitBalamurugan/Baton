@@ -9,6 +9,9 @@ import type { AgentUsage } from '../core/usage';
 import type { LimitMatch } from '../core/detect';
 import type { AgentKind, SessionInfo, TabKind } from '../core/types';
 
+import type { WorktreeEntry, SetupResult } from '../core/git';
+
+export type { WorktreeEntry, SetupResult };
 export type { Project, MemoryEntry, Settings, SavedTab, AgentUsage, LimitMatch, AgentKind, SessionInfo, TabKind };
 
 export interface SpawnRequest {
@@ -59,6 +62,24 @@ export interface HandoffResult {
   sessionId?: string;
 }
 
+export interface WorktreeCreateResult {
+  /** The new worktree folder; open the tab here. */
+  path: string;
+  name: string;
+  branch: string;
+  /** Main repo it was made from. */
+  repo: string;
+  /** Files copied in because of .worktreeinclude. */
+  copied: string[];
+  /** Result of the worktreeSetup command, when one is set. */
+  setup?: SetupResult;
+}
+
+export interface WorktreeView extends WorktreeEntry {
+  /** Uncommitted changes (Baton worktrees only). */
+  changes?: number;
+}
+
 export interface InitialState {
   platform: string;
   home: string;
@@ -95,6 +116,10 @@ export interface BatonApi {
 
   handoff(tabId: number, reason?: string): Promise<HandoffResult>;
   usage(): Promise<UsagePayload>;
+
+  worktreeCreate(repo: string, name: string): Promise<WorktreeCreateResult>;
+  worktreeList(repo: string): Promise<WorktreeView[]>;
+  worktreeRemove(path: string, force?: boolean): Promise<{ path: string; branch?: string }>;
 
   memory(project?: string): Promise<MemoryView>;
   memoryAdd(scope: 'project' | 'global', text: string, project?: string): Promise<void>;

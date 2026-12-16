@@ -12,6 +12,7 @@ import type { AgentKind, TabKind } from '../core/types';
 import { runMcpServer } from '../mcp/server';
 import { setupAgents } from './setup';
 import { handleClaudeHook, readStdin } from '../core/live';
+import { mainWorktree, worktreeAdd, worktreeList, worktreeRemove, WorktreeDirtyError, WORKTREES_DIR } from '../core/git';
 
 const tty = process.stdout.isTTY && !process.env.NO_COLOR;
 const c = (code: string) => (s: string) => (tty ? `\x1b[${code}m${s}\x1b[0m` : s);
@@ -73,6 +74,12 @@ ${bold('Usage and handoff')}
   baton usage                how much of each agent's usage window is gone (exact for Codex, estimated for Claude)
   baton handoff [--from claude] [--reason ...] [--no-start]
                              write a handoff brief and start the other agent on it
+${bold('Parallel work')} (one git worktree and branch per task, under .baton/worktrees)
+  baton worktree new <name> [--agent claude|codex]
+                             make an isolated worktree on branch baton/<name> and start the agent there
+  baton worktree list        list this repo's worktrees
+  baton worktree rm <name> [--force]
+                             remove a worktree folder (keeps its branch; refuses uncommitted work without --force)
 ${bold('Agent integration')}
   baton setup [--dry-run]    register Baton's memory server with Claude Code and Codex, and
                              install the hook that brings Claude back in the same tab
@@ -288,6 +295,62 @@ export async function main(argv: string[]): Promise<number> {
         return 0;
       }
       return runAttached({ kind: to, cwd, prompt: h.prompt, sessionId: to === 'claude' ? newSessionId() : undefined });
+    }
+
+    case 'worktree':
+    case 'wt': {
+      const sub = rest[0] || 'list';
+      if (sub === 'new' || sub === 'add') {
+        const name = rest.slice(1).join(' ').trim();
+        if (!name) throw new Error('Usage: baton worktree new <name> [--agent claude|codex]');
+        const agent = p.flags.agent;
+        if (agent !== undefined && agent !== 'claude' && agent !== 'codex') throw new Error('--agent must be claude or codex.');
+        const setup = loadSettings().worktreeSetup;
+        if (setup) console.error(dim(`> ${setup}   (setup, from worktreeSetup)`));
+        const w = await worktreeAdd(cwd, name, { setup, setupInherit: true });
+        if (json) {
+          console.log(JSON.stringify(w, null, 2));
+        } else {
+          console.log(`Made ${bold(w.name)} on branch ${bold(w.branch)}`);
+          console.log(dim(`  ${w.path}`));
+          if (w.copied.length) console.log(dim(`  copied from .worktreeinclude: ${w.copied.join(', ')}`));
+          if (w.setup && !w.setup.ok) console.log(red(`  setup command failed (exit ${w.setup.code ?? '?'}); the worktree is ready anyway`));
+        }
+        if (agent === 'claude' || agent === 'codex') return runAttached({ kind: agent, cwd: w.path, sessionId: agent === 'claude' ? newSessionId() : undefined });
+        if (!json) console.log(dim(`\nStart an agent there with: baton new claude ${w.path}`));
+        return 0;
+      }
+      if (sub === 'list' || sub === 'ls') {
+        const list = worktreeList(cwd);
+        print(list, json, () => {
+          for (const w of list) {
+            const tag = w.main ? dim('main ') : w.baton ? orange('baton') : dim('other');
+            const label = w.main ? path.basename(w.path) : w.name || path.basename(w.path);
+            console.log(`${tag} ${bold(label.padEnd(28))} ${(w.branch || (w.detached ? '(detached)' : '')).padEnd(30)} ${dim(w.path)}`);
+          }
+          if (list.length <= 1) console.log(dim('\nNo extra worktrees. Make one with: baton worktree new <name>'));
+        });
+        return 0;
+      }
+      if (sub === 'rm' || sub === 'remove') {
+        const arg = rest[1];
+        if (!arg) throw new Error('Usage: baton worktree rm <name> [--force]');
+        const byName = path.join(mainWorktree(cwd), WORKTREES_DIR, arg);
+        const target = /[\\/]/.test(arg) ? path.resolve(arg) : byName;
+        try {
+          const r = worktreeRemove(target, { force: !!p.flags.force });
+          console.log(`Removed ${r.path}${r.branch ? dim(`  (branch ${r.branch} is kept)`) : ''}`);
+          return 0;
+        } catch (e) {
+          if (e instanceof WorktreeDirtyError) {
+            console.error(red(e.message));
+            for (const l of e.changes.slice(0, 15)) console.error(dim(`  ${l}`));
+            return 1;
+          }
+          throw e;
+        }
+      }
+      throw new Error(`Unknown worktree command "${sub}". Use new, list or rm.`);
     }
 
     case 'setup': {

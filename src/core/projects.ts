@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { readBranch, WORKTREES_DIR } from './git';
 import { batonDir, projectKey } from './paths';
 import { listSessions } from './sessions';
 import { loadSettings } from './settings';
@@ -13,6 +14,20 @@ export interface Project {
   codexSessions: number;
   pinned: boolean;
   exists: boolean;
+  /** For an isolated Baton worktree (<repo>/.baton/worktrees/<name>): the repo it belongs to. */
+  parent?: string;
+  /** For a Baton worktree: the branch checked out in it (usually baton/<name>). */
+  branch?: string;
+}
+
+/** If `p` is a Baton worktree folder, the repo it was made from. */
+export function worktreeParent(p: string): string | undefined {
+  const clean = p.replace(/[\\/]+$/, '');
+  const parts = clean.split(/[\\/]/);
+  if (parts.length < 4) return undefined;
+  const n = parts.length;
+  if (parts[n - 3] !== '.baton' || parts[n - 2] !== 'worktrees' || !parts[n - 1]) return undefined;
+  return clean.slice(0, clean.length - parts[n - 1].length - '/.baton/worktrees/'.length) || undefined;
 }
 
 interface ProjectsFile {
@@ -83,6 +98,19 @@ export function listProjects(): Project[] {
   for (const p of f.pinned) get(p);
   for (const root of loadSettings().projectRoots) {
     for (const d of listDirs(root)) if (!path.basename(d).startsWith('.')) get(d);
+  }
+  // Isolated worktrees show up as their own projects (agents keep their sessions apart),
+  // even before an agent has run in them.
+  for (const pr of [...map.values()]) {
+    if (!pr.exists || worktreeParent(pr.path)) continue;
+    for (const d of listDirs(path.join(pr.path, WORKTREES_DIR))) get(d);
+  }
+  for (const pr of map.values()) {
+    const parent = worktreeParent(pr.path);
+    if (!parent) continue;
+    pr.parent = parent;
+    const branch = pr.exists ? readBranch(pr.path) : undefined;
+    if (branch) pr.branch = branch;
   }
   return [...map.entries()]
     .filter(([k]) => !hidden.has(k))

@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, screen, shell, type IpcMainInvokeEvent } from 'electron';
 import { createHandoff } from '../core/handoff';
+import { worktreeAdd, worktreeList, worktreeRemove, worktreeWork, WorktreeDirtyError } from '../core/git';
 import {
   addMemory,
   globalMemoryFile,
@@ -21,7 +22,7 @@ import type { AgentKind, SessionInfo, TabKind } from '../core/types';
 import { allUsage, otherAgent, shouldOfferHandoff } from '../core/usage';
 import { readJson, writeJson } from '../core/util';
 import { keepClaudeFlags } from '../core/live';
-import type { HandoffResult, InitialState, MemoryView, SessionQueryArgs, SpawnRequest, SpawnResult, UsagePayload } from '../preload/api';
+import type { HandoffResult, InitialState, MemoryView, SessionQueryArgs, SpawnRequest, SpawnResult, UsagePayload, WorktreeCreateResult, WorktreeView } from '../preload/api';
 import { PtyManager } from './ptys';
 
 const SMOKE = process.env.BATON_SMOKE === '1';
@@ -362,6 +363,43 @@ function registerIpc() {
   });
   handle('usage', () => computeUsage());
 
+  // Isolated worktree sessions: one git worktree (and branch) per task.
+  handle('worktree:create', async (req: unknown): Promise<WorktreeCreateResult> => {
+    const r = (req || {}) as { repo?: unknown; name?: unknown };
+    const repo = dir(r.repo);
+    const name = str(r.name, 200).trim();
+    if (!name) throw new Error('Give the task a short name.');
+    const w = await worktreeAdd(repo, name, { setup: loadSettings().worktreeSetup });
+    invalidate();
+    return { path: w.path, name: w.name, branch: w.branch, repo: w.repo, copied: w.copied, setup: w.setup };
+  });
+  handle('worktree:list', (repo: unknown): WorktreeView[] => {
+    const list = worktreeList(dir(repo));
+    const main = list[0]?.path;
+    return list.map((w) => {
+      let changes: number | undefined;
+      if (w.baton && fs.existsSync(w.path)) {
+        try {
+          changes = worktreeWork(w.path, main).length;
+        } catch {
+          /* unreadable: leave unknown */
+        }
+      }
+      return { ...w, changes };
+    });
+  });
+  handle('worktree:remove', (req: unknown) => {
+    const r = (req || {}) as { path?: unknown; force?: unknown };
+    try {
+      const out = worktreeRemove(str(r.path), { force: r.force === true });
+      invalidate();
+      return out;
+    } catch (e) {
+      if (e instanceof WorktreeDirtyError) throw new Error(e.message);
+      throw e;
+    }
+  });
+
   handle('memory:get', (project: unknown): MemoryView => {
     const p = optStr(project);
     const hasProject = !!p && fs.existsSync(p);
@@ -441,7 +479,7 @@ function cleanSettings(raw: unknown): Partial<Settings> {
   if (!raw || typeof raw !== 'object') throw new Error('bad settings');
   const r = raw as Record<string, unknown>;
   const out: Partial<Settings> = {};
-  const strings = ['shell', 'claudeCommand', 'codexCommand', 'fontFamily'] as const;
+  const strings = ['shell', 'claudeCommand', 'codexCommand', 'fontFamily', 'worktreeSetup'] as const;
   for (const k of strings) if (typeof r[k] === 'string') (out as any)[k] = (r[k] as string).slice(0, 1000);
   const nums: [keyof Settings, number, number][] = [
     ['codexHandoffPercent', 1, 100],
