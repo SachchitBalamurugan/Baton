@@ -167,4 +167,4 @@ Code layout: `src/core` (sessions, usage, memory, handoff, launching), `src/cli`
 
 ## License
 
-MIT
+MIT, copyright 2026 Sachchit Balamurugan. See [LICENSE](LICENSE).
