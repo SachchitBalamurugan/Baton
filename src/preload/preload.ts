@@ -50,6 +50,7 @@ const api: BatonApi = {
   saveTabs: (tabs) => ipcRenderer.send('state:tabs', tabs),
   clipboardRead: () => ipcRenderer.invoke('clipboard:read'),
   clipboardWrite: (text) => ipcRenderer.invoke('clipboard:write', text),
+  setProgress: (value, mode) => ipcRenderer.send('win:progress', value, mode),
   reload: () => ipcRenderer.send('window:reload'),
 
   onData: (cb) => listen('pty:data', cb),

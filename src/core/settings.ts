@@ -65,7 +65,7 @@ export const DEFAULT_SETTINGS: Settings = {
   worktreeSetup: '',
   notify: 'unfocused',
   gpu: true,
-  quickTerminalKey: 'Control+`',
+  quickTerminalKey: 'Control+Alt+`',
 };
 
 export function settingsFile(): string {

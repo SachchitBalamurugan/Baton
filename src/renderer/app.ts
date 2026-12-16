@@ -65,6 +65,8 @@ interface Tab {
   agentState?: TabAgentState;
   /** The twirling ghost is playing; output waits in introBuf until it settles. */
   intro?: IntroHandle | null;
+  /** OSC 9;4 progress, if the program in the tab reports one. */
+  progress?: { state: number; percent: number } | null;
   introBuf?: string[];
 }
 type Status = 'starting' | 'working' | 'idle' | 'blocked' | 'done' | 'limit' | 'exited';
@@ -156,13 +158,14 @@ async function openTab(o: OpenOpts): Promise<Tab | null> {
       return open;
     }
   }
-  const view = new TermView(el.panes, { family: S.settings.fontFamily, size: S.settings.fontSize }, {
+  const view = new TermView(el.panes, { family: S.settings.fontFamily, size: S.settings.fontSize, gpu: S.settings.gpu !== false }, {
     onInput: (d) => onInput(tab, d),
     onResize: (c, r) => {
       if (tab.id && !tab.exited) api().resize(tab.id, c, r);
     },
     isAppKey: (e) => !!binding(e),
     onCopied: (n) => toast(`Copied ${n} character${n === 1 ? '' : 's'}`, { ms: 1400 }),
+    onProgress: (state, percent) => setProgress(tab, state, percent),
   });
   const tab: Tab = {
     key: nextKey++,
@@ -248,6 +251,7 @@ function activate(tab: Tab | null) {
   el.welcome.classList.toggle('hidden', S.tabs.length > 0);
   renderTabs();
   renderStatus();
+  syncTaskbarProgress();
   if (memoryOpen()) renderMemory(ctx);
   maybeUsageBanner();
 }
@@ -266,6 +270,10 @@ async function closeTab(tab: Tab | null, force = false) {
   const idx = S.tabs.indexOf(tab);
   if (idx < 0) return;
   S.tabs.splice(idx, 1);
+  if (tab.progress) {
+    tab.progress = null;
+    syncTaskbarProgress();
+  }
   if (tab.id) {
     byId.delete(tab.id);
     api().kill(tab.id);
@@ -360,6 +368,10 @@ function onExit(id: number, code: number) {
     return;
   }
   tab.intro?.finish();
+  if (tab.progress) {
+    tab.progress = null;
+    syncTaskbarProgress();
+  }
   tab.exited = true;
   tab.exitCode = code;
   const codeStr = code === -1 ? 'did not start' : `exited with code ${code}`;
@@ -420,6 +432,25 @@ const STATUS_TEXT: Record<Status, string> = {
   exited: 'exited',
 };
 
+const PROGRESS_MODE = ['none', 'normal', 'error', 'indeterminate', 'paused'] as const;
+
+function setProgress(tab: Tab, state: number, percent: number) {
+  const next = state === 0 ? null : { state, percent: Math.round(percent) };
+  const cur = tab.progress;
+  if ((!cur && !next) || (cur && next && cur.state === next.state && cur.percent === next.percent)) return;
+  tab.progress = next;
+  renderTabs();
+  syncTaskbarProgress();
+}
+
+/** The taskbar button shows the active tab's progress, or else the furthest-behind running one. */
+function syncTaskbarProgress() {
+  const withProgress = S.tabs.filter((t) => t.progress && !t.exited);
+  const pick = S.active?.progress ? S.active : withProgress.sort((a, b) => a.progress!.percent - b.progress!.percent)[0];
+  const p = pick?.progress;
+  api().setProgress(p ? p.percent / 100 : -1, p ? PROGRESS_MODE[p.state] : 'none');
+}
+
 function renderTabs() {
   clear(el.tabbar);
   const list = h('div.tabs');
@@ -449,6 +480,12 @@ function renderTabs() {
       },
       h('span.dot'),
       h('span.tab-title', null, t.title),
+      t.progress
+        ? h('span.tab-progress', {
+            class: `pg-${PROGRESS_MODE[t.progress.state]}`,
+            style: t.progress.state === 3 ? '' : `width:${Math.max(2, t.progress.percent)}%`,
+          })
+        : null,
       t.status === 'idle' || t.status === 'starting' ? null : h('span.tab-status', null, STATUS_TEXT[t.status]),
       h(
         'button.tab-close',
@@ -1300,6 +1337,9 @@ const ACTIONS: Action[] = [
   { id: 'view-codex', label: 'Show Codex sessions', keys: '', run: () => setView('codex') },
   { id: 'view-usage', label: 'Show usage and handoff settings', keys: '', run: () => setView('usage') },
   { id: 'next-blocked', label: 'Go to the next tab that needs input', keys: '', run: () => nextBlocked() },
+  { id: 'zoom-in', label: 'Bigger text in this tab', keys: 'Ctrl+=', run: () => S.active?.view.zoom(1) },
+  { id: 'zoom-out', label: 'Smaller text in this tab', keys: 'Ctrl+-', run: () => S.active?.view.zoom(-1) },
+  { id: 'zoom-reset', label: 'Reset text size in this tab', keys: 'Ctrl+0', run: () => S.active?.view.zoom(0) },
   { id: 'find', label: 'Find in terminal', keys: 'Ctrl+Shift+F', run: () => S.active?.view.openFind() },
   { id: 'close-tab', label: 'Close tab', keys: 'Ctrl+Shift+W', run: () => closeTab(S.active) },
   { id: 'restart-tab', label: 'Restart tab', keys: '', run: () => S.active && (S.active.exited ? restartTab(S.active) : toast('The tab is still running.')) },
@@ -1322,6 +1362,11 @@ const KEYS: Record<string, () => void> = {
   'ctrl+shift+o': () => openPalette(ctx, ''),
   'ctrl+,': () => openSettings(ctx),
   'ctrl+shift+f': () => S.active?.view.openFind(),
+  'ctrl+=': () => S.active?.view.zoom(1),
+  'ctrl+shift++': () => S.active?.view.zoom(1),
+  'ctrl++': () => S.active?.view.zoom(1),
+  'ctrl+-': () => S.active?.view.zoom(-1),
+  'ctrl+0': () => S.active?.view.zoom(0),
 };
 for (let i = 1; i <= 9; i++) {
   KEYS[`ctrl+${i}`] = () => {
@@ -1356,7 +1401,9 @@ const ctx: Ctx = {
   applySettings(s: Settings) {
     const fontChanged = s.fontFamily !== S.settings.fontFamily || s.fontSize !== S.settings.fontSize;
     S.settings = s;
+    const gpuChanged = (s.gpu !== false) !== (S.settings.gpu !== false);
     if (fontChanged) for (const t of S.tabs) t.view.setFont(s.fontFamily, s.fontSize);
+    if (gpuChanged) for (const t of S.tabs) t.view.setGpu(s.gpu !== false);
     refreshSidebar();
     api().usage().then(onUsage, () => undefined);
   },
@@ -1522,6 +1569,12 @@ async function smokeScene(scenes: string[]) {
   if (scenes.includes('sidebar-end')) setTimeout(() => (sbList.scrollTop = sbList.scrollHeight), 2500);
   if (scenes.includes('welcome')) {
     renderWelcome();
+    return;
+  }
+  if (scenes.includes('progress')) {
+    const t = await openTab({ kind: 'shell', cwd: S.init.home });
+    await new Promise((r) => setTimeout(r, 2500));
+    if (t?.id) api().write(t.id, "printf '\\033]9;4;1;60\\007'\r");
     return;
   }
   if (scenes.includes('intro')) {

@@ -28,6 +28,8 @@ These are from Baton's test mode with made-up projects.
 - **Shared memory.** One Markdown file per project (`.baton/memory.md`) and one global file (`~/.baton/memory/global.md`). Both agents can read and add to it through Baton's MCP server, and `baton memory link` adds a short block to `CLAUDE.md` and `AGENTS.md` so each agent loads it at startup.
 - **Usage meters.** The status bar shows how much of each agent's usage window is gone. Click a meter to open the Usage view.
 - **Sidebar views.** A rail on the left switches between Projects (filter by All, Claude, Codex or Pinned, with a one-click Resume last per project), Claude and Codex (every past session of that agent across all projects, grouped by Today, Yesterday, This week and Older), and Usage (each agent's window, reset time and weekly use, tokens per day for the last 14 days, the projects and sessions that used the most this window, and the handoff settings). The agent icons are Baton's own drawings, not the official logos.
+- **Fast terminal, ideas from Ghostty.** Tabs draw on the GPU with WebGL and fall back to the DOM renderer if the GPU drops out. Only recently shown tabs keep a GPU renderer, so a pile of agent tabs doesn't run out of WebGL contexts. Keystroke echo goes out the moment it arrives while big output is batched, and the shell is paused if the window falls behind. Resizing the window sends one size every 25 ms instead of one per pixel, so Claude Code and Codex don't redraw on every step of a drag. Unicode 11 widths keep emoji and spinners lined up.
+- **Small things that help.** Ctrl+= and Ctrl+- zoom the text in a tab. A global hotkey (Control+Alt+\` by default, change it in Settings) brings Baton up from anywhere and sends it away again. Programs that report progress with OSC 9;4 get a bar on their tab and on the taskbar button. Clickable OSC 8 links and OSC 52 copy work too.
 - **Handoff.** When an agent hits its limit (or gets close), Baton offers to hand off. A handoff writes a brief to `.baton/handoffs/` with the original task, where the work stopped, the recent conversation, the files changed, the git state and the shared memory, then opens the other agent in the same folder with a prompt to read that brief and continue. Set the handoff to ask, automatic or off in Settings.
 
 ## Parallel work with worktrees
@@ -144,6 +146,8 @@ Add `--json` to projects, sessions, memory, usage and inbox for scripts.
 | Ctrl+Shift+F | Find in terminal |
 | Ctrl+Shift+B | Toggle sidebar |
 | Ctrl+Tab, Ctrl+1 to 9 | Switch tabs |
+| Ctrl+= / Ctrl+- / Ctrl+0 | Bigger, smaller, reset text in this tab |
+| Control+Alt+\` (anywhere) | Show or hide Baton |
 | Ctrl+Shift+C / V | Copy / paste (Ctrl+C copies when text is selected) |
 | Ctrl+, | Settings |
 
@@ -182,4 +186,4 @@ Code layout: `src/core` (sessions, usage, memory, handoff, launching), `src/cli`
 
 ## License
 
-MIT, copyright 2026 Sachchit Balamurugan. See [LICENSE](LICENSE).
+MIT, copyright 2026 Sachchit Balamurugan. See [LICENSE](LICENSE). Credits for Ghostty and xterm.js are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

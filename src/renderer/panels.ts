@@ -188,6 +188,8 @@ export async function openSettings(ctx: Ctx) {
   const restore = h('input', { type: 'checkbox', checked: s.restoreTabs });
   const logo = h('input', { type: 'checkbox', checked: s.showLogo !== false });
   const inShell = h('input', { type: 'checkbox', checked: s.agentInShell !== false });
+  const gpu = h('input', { type: 'checkbox', checked: s.gpu !== false });
+  const quickKey = text(s.quickTerminalKey ?? '', 'e.g. Control+Alt+`');
   const notifyLabels: Record<Settings['notify'], string> = {
     unfocused: "When I'm not looking at that tab",
     always: 'Always',
@@ -217,6 +219,8 @@ export async function openSettings(ctx: Ctx) {
       restoreTabs: restore.checked,
       showLogo: logo.checked,
       agentInShell: inShell.checked,
+      gpu: gpu.checked,
+      quickTerminalKey: quickKey.value.trim(),
       notify: notify.value as Settings['notify'],
       projectRoots: roots.value.split(/\r?\n/).map((x) => x.trim()).filter(Boolean),
       worktreeSetup: wtSetup.value.trim(),
@@ -255,6 +259,8 @@ export async function openSettings(ctx: Ctx) {
         h('label.check', null, restore, h('span', null, 'Reopen tabs (and resume their sessions) on start')),
         h('label.check', null, logo, h('span', null, 'Show the ghost logo in new tabs')),
         h('label.check', null, inShell, h('span', null, 'Run agents inside your shell, so quitting one leaves you at the prompt')),
+        h('label.check', null, gpu, h('span', null, 'Draw terminals on the GPU (WebGL), falls back if the GPU fails')),
+        field('Show or hide Baton from anywhere', quickKey, 'A global hotkey, like Control+Alt+`. Empty = off.'),
       ),
       h('div.group', null,
         h('h4', null, 'Projects'),

@@ -1970,3 +1970,40 @@ textarea.input {
   z-index: 100;
   user-select: text;
 }
+
+/* OSC 9;4 progress reported by the program in a tab */
+.tab-progress {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  height: 2px;
+  border-radius: 0 2px 2px 0;
+  background: var(--grad);
+  transition: width 0.2s ease;
+  pointer-events: none;
+}
+.tab-progress.pg-error {
+  background: #ef6b73;
+}
+.tab-progress.pg-paused {
+  background: #ffc56b;
+}
+.tab-progress.pg-indeterminate {
+  width: 30%;
+  animation: tab-busy 1.2s ease-in-out infinite alternate;
+}
+@keyframes tab-busy {
+  from {
+    left: 0;
+  }
+  to {
+    left: 70%;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .tab-progress.pg-indeterminate {
+    animation: none;
+    width: 100%;
+    opacity: 0.5;
+  }
+}

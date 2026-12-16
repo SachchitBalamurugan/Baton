@@ -144,6 +144,8 @@ export interface BatonApi {
   saveTabs(tabs: SavedTab[]): void;
   clipboardRead(): Promise<string>;
   clipboardWrite(text: string): Promise<void>;
+  /** Taskbar progress: value 0..1, or -1 with mode 'none' to clear. */
+  setProgress(value: number, mode: 'none' | 'normal' | 'error' | 'indeterminate' | 'paused'): void;
   reload(): void;
 
   onData(cb: (tabId: number, data: string) => void): () => void;

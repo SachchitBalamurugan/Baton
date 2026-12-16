@@ -90,6 +90,10 @@ function claudeSessionExists(id: string): boolean {
 const AGENT_LABEL: Record<AgentKind, string> = { claude: 'Claude Code', codex: 'Codex' };
 const FLUSH_MS = 8;
 const MAX_BUFFER = 1 << 20;
+/** Reads smaller than this go out at once, as in Ghostty's termio (small reads are interactive). */
+const SMALL_READ = 1024;
+/** Keep only the newest size during a window drag, like Ghostty's 25 ms resize coalescing. */
+const RESIZE_MS = 25;
 /**
  * Flow control, the way fast terminals keep a flood (cat of a huge log, a runaway build)
  * from burying keystrokes: stop reading from the process when the window is this far
@@ -307,7 +311,11 @@ export class PtyManager {
     tab.buf += d;
     // The first output after a quiet spell (usually the echo of a keystroke) goes out at once;
     // only a steady stream waits for the timer, so floods are batched and typing isn't.
-    if (tab.buf.length > MAX_BUFFER || (!tab.flushTimer && Date.now() - tab.lastFlush >= FLUSH_MS)) {
+    // Small reads are interactive (an echo, a spinner frame, a prompt redraw) and go out at once too,
+    // unless one just went out: then they ride the next batch so a flood of tiny reads stays batched.
+    const since = Date.now() - tab.lastFlush;
+    const small = d.length < SMALL_READ && tab.buf.length < SMALL_READ && since >= 2;
+    if (tab.buf.length > MAX_BUFFER || (!tab.flushTimer && (since >= FLUSH_MS || small))) {
       this.flush(tab);
       return;
     }
@@ -405,7 +413,30 @@ export class PtyManager {
     t.proc.write(data);
   }
 
+  private resizeTimers = new Map<number, { timer: ReturnType<typeof setTimeout>; cols: number; rows: number }>();
+
+  /** Apply the newest size once the window has held still for RESIZE_MS, so a drag doesn't make
+   *  Claude Code or Codex redraw on every pixel. The first resize after a pause goes through at once. */
   resize(tabId: number, cols: number, rows: number) {
+    const pending = this.resizeTimers.get(tabId);
+    if (pending) {
+      pending.cols = cols;
+      pending.rows = rows;
+      return;
+    }
+    this.applyResize(tabId, cols, rows);
+    const entry = {
+      cols,
+      rows,
+      timer: setTimeout(() => {
+        this.resizeTimers.delete(tabId);
+        if (entry.cols !== cols || entry.rows !== rows) this.resize(tabId, entry.cols, entry.rows);
+      }, RESIZE_MS),
+    };
+    this.resizeTimers.set(tabId, entry);
+  }
+
+  private applyResize(tabId: number, cols: number, rows: number) {
     const t = this.tabs.get(tabId);
     if (!t?.proc || !t.alive) return;
     try {

@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, Notification, screen, shell, type IpcMainInvokeEvent } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, Menu, Notification, screen, shell, type IpcMainInvokeEvent } from 'electron';
 import { createHandoff } from '../core/handoff';
 import { worktreeAdd, worktreeList, worktreeRemove, worktreeWork, WorktreeDirtyError } from '../core/git';
 import {
@@ -17,6 +17,7 @@ import {
 import { batonDir, homeDir } from '../core/paths';
 import { hideProject, listProjects, pinProject, unpinProject, type Project } from '../core/projects';
 import { findSession, listSessions } from '../core/sessions';
+import { isAccelerator } from '../core/accel';
 import { loadSettings, loadState, saveSettings, saveState, settingsFile, type SavedTab, type Settings } from '../core/settings';
 import type { AgentKind, SessionInfo, TabKind } from '../core/types';
 import { allUsage, otherAgent, shouldOfferHandoff, usageHistory, type UsageHistory } from '../core/usage';
@@ -435,6 +436,13 @@ function registerIpc() {
     if (typeof id !== 'number' || typeof data !== 'string' || data.length > 4 * 1024 * 1024) return;
     ptys.write(id, data);
   });
+  ipcMain.on('win:progress', (e, value: unknown, mode: unknown) => {
+    if (!win || win.isDestroyed() || e.sender !== win.webContents) return;
+    const modes = ['none', 'normal', 'error', 'indeterminate', 'paused'] as const;
+    const m = modes.find((x) => x === mode) || 'none';
+    const v = typeof value === 'number' && Number.isFinite(value) ? Math.min(1, value) : -1;
+    win.setProgressBar(m === 'none' ? -1 : m === 'indeterminate' ? 2 : Math.max(0, v), { mode: m });
+  });
   ipcMain.on('pty:ack', (e, id: unknown, chars: unknown) => {
     if (!win || e.sender !== win.webContents) return;
     if (typeof id !== 'number' || typeof chars !== 'number' || !Number.isFinite(chars)) return;
@@ -548,6 +556,7 @@ function registerIpc() {
   handle('settings:get', () => loadSettings());
   handle('settings:save', (patch: unknown) => {
     const next = saveSettings(cleanSettings(patch));
+    registerQuickKey(next.quickTerminalKey);
     invalidate();
     pollUsage();
     return next;
@@ -612,7 +621,43 @@ function cleanSettings(raw: unknown): Partial<Settings> {
   if (typeof r.showLogo === 'boolean') out.showLogo = r.showLogo;
   if (typeof r.agentInShell === 'boolean') out.agentInShell = r.agentInShell;
   if (r.notify === 'unfocused' || r.notify === 'always' || r.notify === 'off') out.notify = r.notify;
+  if (typeof r.gpu === 'boolean') out.gpu = r.gpu;
+  if (typeof r.quickTerminalKey === 'string' && (r.quickTerminalKey === '' || isAccelerator(r.quickTerminalKey))) {
+    out.quickTerminalKey = r.quickTerminalKey;
+  }
   return out;
+}
+
+// ---------- quick terminal hotkey ----------
+
+let quickKey = '';
+
+/** Ghostty's quick terminal, Windows style: one global hotkey brings Baton to the front from
+ *  anywhere and sends it away again. Returns false if another app already holds the key. */
+function registerQuickKey(key: string): boolean {
+  if (key === quickKey) return true;
+  if (quickKey) globalShortcut.unregister(quickKey);
+  quickKey = '';
+  if (!key || !isAccelerator(key)) return true;
+  try {
+    if (!globalShortcut.register(key, toggleQuick)) return false;
+  } catch {
+    return false;
+  }
+  quickKey = key;
+  return true;
+}
+
+function toggleQuick() {
+  if (!win || win.isDestroyed()) return;
+  if (win.isVisible() && win.isFocused() && !win.isMinimized()) {
+    if (process.platform === 'darwin') app.hide();
+    else win.minimize();
+    return;
+  }
+  if (win.isMinimized()) win.restore();
+  win.show();
+  win.focus();
 }
 
 // ---------- smoke test ----------
@@ -678,6 +723,7 @@ if (!SMOKE && !app.requestSingleInstanceLock()) {
     }
     registerIpc();
     createWindow();
+    if (!SMOKE) registerQuickKey(loadSettings().quickTerminalKey);
     if (SMOKE) runSmoke();
     usageTimer = setInterval(pollUsage, 30000);
     setTimeout(pollUsage, 1500);
@@ -687,6 +733,7 @@ if (!SMOKE && !app.requestSingleInstanceLock()) {
   app.on('before-quit', () => {
     persistTabs();
   });
+  app.on('will-quit', () => globalShortcut.unregisterAll());
   app.on('window-all-closed', () => {
     if (usageTimer) clearInterval(usageTimer);
     if (inboxTimer) clearInterval(inboxTimer);

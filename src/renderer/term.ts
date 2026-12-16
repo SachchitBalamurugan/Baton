@@ -2,6 +2,8 @@ import { Terminal, type ITheme } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { SearchAddon } from '@xterm/addon-search';
 import { WebLinksAddon } from '@xterm/addon-web-links';
+import { WebglAddon } from '@xterm/addon-webgl';
+import { Unicode11Addon } from '@xterm/addon-unicode11';
 import { api, h } from './util';
 
 export const THEME: ITheme = {
@@ -38,7 +40,16 @@ export interface TermHandlers {
   /** Return true if the key is an app shortcut that xterm must ignore. */
   isAppKey(e: KeyboardEvent): boolean;
   onCopied?(chars: number): void;
+  /** OSC 9;4 progress (ConEmu / Windows Terminal): state 0 clear, 1 normal, 2 error, 3 busy, 4 paused. */
+  onProgress?(state: number, percent: number): void;
 }
+
+// Chromium keeps only about 16 WebGL contexts per page. Like Ghostty, which frees GPU resources for
+// surfaces that aren't on screen, only the most recently shown tabs keep their GPU renderer.
+const MAX_GPU_VIEWS = 6;
+const gpuViews: TermView[] = [];
+let webglBroken = false;
+let contextLosses = 0;
 
 /** One xterm instance with its addons, a find bar and a banner slot. Stays alive while hidden. */
 export class TermView {
@@ -54,8 +65,13 @@ export class TermView {
   private ro: ResizeObserver;
   private lastSize = '';
   private fitTimer = 0;
+  private webgl: WebglAddon | null = null;
+  private gpu: boolean;
+  private baseFontSize: number;
 
-  constructor(parent: HTMLElement, font: { family: string; size: number }, private handlers: TermHandlers) {
+  constructor(parent: HTMLElement, font: { family: string; size: number; gpu?: boolean }, private handlers: TermHandlers) {
+    this.gpu = font.gpu !== false;
+    this.baseFontSize = font.size;
     this.banners = h('div.banners');
     this.host = h('div.term-host');
     this.findInput = h('input.find-input', { placeholder: 'Find', spellcheck: false });
@@ -86,6 +102,37 @@ export class TermView {
       minimumContrastRatio: 1,
       theme: THEME,
       windowsPty: navigator.userAgent.includes('Windows') ? { backend: 'conpty' } : undefined,
+      // OSC 8 hyperlinks (Claude Code prints file and PR links this way). Only web links open.
+      linkHandler: {
+        activate: (ev, uri) => {
+          ev.preventDefault();
+          if (/^https?:\/\//i.test(uri)) window.open(uri, '_blank');
+        },
+      },
+    });
+    // Unicode 11 widths, so emoji and spinner glyphs take the same cells the agents expect.
+    this.term.loadAddon(new Unicode11Addon());
+    this.term.unicode.activeVersion = '11';
+    // OSC 52: let programs (an agent over ssh, tmux, vim) copy to the clipboard. Reads are refused,
+    // as in Ghostty's default (clipboard-read = ask), since a read would leak the clipboard.
+    // OSC 9;4 progress, the ConEmu sequence Ghostty also reads (osc9.zig): winget, some CLIs and
+    // agents report a percentage this way. Baton shows it on the tab and on the taskbar button.
+    this.term.parser.registerOscHandler(9, (data) => {
+      const m = /^4;([0-4])(?:;(\d{1,3}))?/.exec(data);
+      if (m) this.handlers.onProgress?.(Number(m[1]), Math.min(100, Number(m[2] || 0)));
+      return false;
+    });
+    this.term.parser.registerOscHandler(52, (data) => {
+      const i = data.indexOf(';');
+      const b64 = i < 0 ? '' : data.slice(i + 1);
+      if (!b64 || b64 === '?' || b64.length > 1_400_000) return true;
+      try {
+        const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+        api().clipboardWrite(new TextDecoder().decode(bytes));
+      } catch {
+        /* not base64 */
+      }
+      return true;
     });
     this.term.loadAddon(this.fitAddon);
     this.term.loadAddon(this.search);
@@ -166,7 +213,52 @@ export class TermView {
 
   /** Which xterm renderer draws this tab. */
   rendererName(): string {
-    return 'dom';
+    return this.webgl ? 'webgl' : 'dom';
+  }
+
+  /** Turn the GPU renderer on or off (the gpu setting). */
+  setGpu(on: boolean) {
+    this.gpu = on;
+    if (on && this.visible) this.attachGpu();
+    if (!on) this.detachGpu();
+  }
+
+  private attachGpu() {
+    if (this.webgl || !this.gpu || webglBroken) return;
+    try {
+      const addon = new WebglAddon();
+      addon.onContextLoss(() => {
+        // The GPU reset or the driver gave up: drop to the DOM renderer for this tab. A second loss
+        // means the GPU isn't usable here, so every tab stays on the DOM renderer from then on.
+        if (++contextLosses >= 2) webglBroken = true;
+        this.detachGpu();
+      });
+      this.term.loadAddon(addon);
+      this.webgl = addon;
+    } catch {
+      webglBroken = true;
+      return;
+    }
+    const i = gpuViews.indexOf(this);
+    if (i >= 0) gpuViews.splice(i, 1);
+    gpuViews.push(this);
+    while (gpuViews.length > MAX_GPU_VIEWS) {
+      const old = gpuViews.find((v) => !v.visible);
+      if (!old) break;
+      old.detachGpu();
+    }
+  }
+
+  private detachGpu() {
+    const i = gpuViews.indexOf(this);
+    if (i >= 0) gpuViews.splice(i, 1);
+    if (!this.webgl) return;
+    try {
+      this.webgl.dispose();
+    } catch {
+      /* already gone */
+    }
+    this.webgl = null;
   }
 
   write(data: string, done?: () => void) {
@@ -174,8 +266,18 @@ export class TermView {
   }
 
   setFont(family: string, size: number) {
+    this.baseFontSize = size;
     this.term.options.fontFamily = family;
     this.term.options.fontSize = size;
+    this.fit();
+  }
+
+  /** Ghostty-style font zoom: +1/-1 step, or 0 to go back to the settings size. */
+  zoom(step: number) {
+    const next = step === 0 ? this.baseFontSize : Math.min(40, Math.max(6, (this.term.options.fontSize || this.baseFontSize) + step));
+    if (next === this.term.options.fontSize) return;
+    this.term.options.fontSize = next;
+    this.lastSize = '';
     this.fit();
   }
 
@@ -185,6 +287,7 @@ export class TermView {
 
   show() {
     this.pane.classList.remove('hidden');
+    this.attachGpu();
     this.fit();
     this.term.refresh(0, this.term.rows - 1);
   }
@@ -272,6 +375,7 @@ export class TermView {
   }
 
   dispose() {
+    this.detachGpu();
     this.ro.disconnect();
     this.term.dispose();
     this.pane.remove();
