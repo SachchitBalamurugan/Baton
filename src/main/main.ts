@@ -1,0 +1,513 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, screen, shell, type IpcMainInvokeEvent } from 'electron';
+import { createHandoff } from '../core/handoff';
+import {
+  addMemory,
+  globalMemoryFile,
+  isLinked,
+  linkMemory,
+  noteLinked,
+  projectMemoryFile,
+  readMemory,
+  removeMemory,
+  unlinkMemory,
+} from '../core/memory';
+import { batonDir, homeDir } from '../core/paths';
+import { hideProject, listProjects, pinProject, unpinProject, type Project } from '../core/projects';
+import { findSession, listSessions } from '../core/sessions';
+import { loadSettings, loadState, saveSettings, saveState, settingsFile, type SavedTab, type Settings } from '../core/settings';
+import type { AgentKind, SessionInfo, TabKind } from '../core/types';
+import { allUsage, otherAgent, shouldOfferHandoff } from '../core/usage';
+import { readJson, writeJson } from '../core/util';
+import type { HandoffResult, InitialState, MemoryView, SessionQueryArgs, SpawnRequest, SpawnResult, UsagePayload } from '../preload/api';
+import { PtyManager } from './ptys';
+
+const SMOKE = process.env.BATON_SMOKE === '1';
+const KINDS = new Set<TabKind>(['claude', 'codex', 'shell']);
+const AGENTS = new Set<AgentKind>(['claude', 'codex']);
+
+let win: BrowserWindow | null = null;
+let lastTabs: SavedTab[] | null = null;
+let quitConfirmed = false;
+let smokeSawOutput = false;
+const consoleErrors: string[] = [];
+
+// ---------- validation ----------
+
+function str(v: unknown, max = 4096): string {
+  if (typeof v !== 'string' || v.length > max) throw new Error('bad argument');
+  return v;
+}
+function optStr(v: unknown, max = 4096): string | undefined {
+  return v == null || v === '' ? undefined : str(v, max);
+}
+function int(v: unknown, min = 0, max = 100000): number {
+  if (typeof v !== 'number' || !Number.isFinite(v)) throw new Error('bad number');
+  return Math.min(max, Math.max(min, Math.round(v)));
+}
+function tabId(v: unknown): number {
+  const n = int(v, 1, Number.MAX_SAFE_INTEGER);
+  if (!ptys.has(n)) throw new Error(`no such tab ${n}`);
+  return n;
+}
+function dir(v: unknown): string {
+  const p = path.resolve(str(v));
+  try {
+    if (fs.statSync(p).isDirectory()) return p;
+  } catch {
+    /* fall through */
+  }
+  throw new Error(`Folder not found: ${p}`);
+}
+function sessionId(v: unknown): string | undefined {
+  const s = optStr(v, 200);
+  if (s && !/^[\w.-]+$/.test(s)) throw new Error('bad session id');
+  return s;
+}
+function scope(v: unknown): 'project' | 'global' {
+  if (v !== 'project' && v !== 'global') throw new Error('bad scope');
+  return v;
+}
+
+function handle(channel: string, fn: (...args: any[]) => unknown) {
+  ipcMain.handle(channel, (e: IpcMainInvokeEvent, ...args: unknown[]) => {
+    if (!win || e.sender !== win.webContents) throw new Error('unknown sender');
+    return fn(...args);
+  });
+}
+
+// ---------- cached queries (session parsing is synchronous; don't redo it on every click) ----------
+
+const cache = new Map<string, { at: number; value: unknown }>();
+function cached<T>(key: string, ttl: number, fn: () => T): T {
+  const hit = cache.get(key);
+  if (hit && Date.now() - hit.at < ttl) return hit.value as T;
+  const value = fn();
+  cache.set(key, { at: Date.now(), value });
+  return value;
+}
+function invalidate() {
+  cache.clear();
+}
+
+// ---------- PTYs ----------
+
+function send(channel: string, ...args: unknown[]) {
+  if (win && !win.isDestroyed()) win.webContents.send(channel, ...args);
+}
+
+const ptys = new PtyManager({
+  data: (id, d) => {
+    if (SMOKE && d.includes('baton-smoke-ok')) smokeSawOutput = true;
+    send('pty:data', id, d);
+  },
+  exit: (id, code) => send('pty:exit', id, code),
+  limit: (id, m) => send('limit', id, m),
+  session: (id, sid) => send('session', id, sid),
+});
+
+// ---------- usage ----------
+
+let usageTimer: NodeJS.Timeout | null = null;
+function computeUsage(): UsagePayload {
+  const u = allUsage();
+  const s = loadSettings();
+  return { ...u, offer: { claude: shouldOfferHandoff(u.claude, s), codex: shouldOfferHandoff(u.codex, s) }, at: Date.now() };
+}
+function pollUsage() {
+  try {
+    send('usage', computeUsage());
+  } catch (e) {
+    console.error('usage poll failed', e);
+  }
+}
+
+// ---------- window bounds ----------
+
+interface WindowState {
+  x?: number;
+  y?: number;
+  width: number;
+  height: number;
+  maximized?: boolean;
+}
+const windowFile = () => path.join(batonDir(), 'window.json');
+
+function loadBounds(): WindowState {
+  const st = readJson<WindowState>(windowFile(), { width: 1400, height: 880 });
+  const w = Math.max(640, st.width || 1400);
+  const h = Math.max(420, st.height || 880);
+  if (st.x != null && st.y != null) {
+    const visible = screen.getAllDisplays().some((d) => {
+      const a = d.workArea;
+      return st.x! + 80 > a.x && st.x! < a.x + a.width - 80 && st.y! >= a.y - 10 && st.y! < a.y + a.height - 40;
+    });
+    if (visible) return { x: st.x, y: st.y, width: w, height: h, maximized: st.maximized };
+  }
+  return { width: w, height: h, maximized: st.maximized };
+}
+
+function saveBounds() {
+  if (!win || win.isDestroyed()) return;
+  const b = win.getNormalBounds();
+  try {
+    writeJson(windowFile(), { x: b.x, y: b.y, width: b.width, height: b.height, maximized: win.isMaximized() });
+  } catch {
+    /* not fatal */
+  }
+}
+
+function persistTabs() {
+  if (lastTabs) {
+    try {
+      saveState({ tabs: lastTabs });
+    } catch (e) {
+      console.error('could not save tabs', e);
+    }
+  }
+}
+
+// ---------- window ----------
+
+function createWindow() {
+  const b = loadBounds();
+  win = new BrowserWindow({
+    x: b.x,
+    y: b.y,
+    width: b.width,
+    height: b.height,
+    minWidth: 640,
+    minHeight: 420,
+    title: 'Baton',
+    backgroundColor: '#0f1115',
+    autoHideMenuBar: true,
+    show: false,
+    webPreferences: {
+      preload: path.join(__dirname, '..', 'preload', 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      spellcheck: false,
+    },
+  });
+  if (b.maximized) win.maximize();
+  win.once('ready-to-show', () => win?.show());
+  win.loadFile(path.join(__dirname, '..', '..', 'renderer', 'index.html'));
+
+  win.webContents.on('console-message', (details) => {
+    if (details.level === 'error' || details.level === 'warning') {
+      consoleErrors.push(`[${details.level}] ${details.message} (${details.sourceId}:${details.lineNumber})`);
+    }
+  });
+  // Keep the page from navigating away or opening windows; links go to the browser.
+  win.webContents.on('will-navigate', (e, url) => {
+    if (!url.startsWith('file://')) {
+      e.preventDefault();
+      openExternal(url);
+    }
+  });
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    openExternal(url);
+    return { action: 'deny' };
+  });
+  win.webContents.on('before-input-event', (_e, input) => {
+    if (input.type !== 'keyDown') return;
+    const devtools = input.key === 'F12' || (input.control && input.shift && input.key.toLowerCase() === 'i');
+    if (devtools) win?.webContents.toggleDevTools();
+  });
+
+  win.on('focus', () => invalidate());
+  let boundsTimer: NodeJS.Timeout | null = null;
+  const boundsSoon = () => {
+    if (boundsTimer) clearTimeout(boundsTimer);
+    boundsTimer = setTimeout(saveBounds, 400);
+  };
+  win.on('resize', boundsSoon);
+  win.on('move', boundsSoon);
+  win.on('close', (e) => {
+    saveBounds();
+    persistTabs();
+    if (quitConfirmed || SMOKE) return;
+    const n = ptys.liveAgentCount();
+    if (n > 0 && win) {
+      const r = dialog.showMessageBoxSync(win, {
+        type: 'question',
+        buttons: ['Quit', 'Cancel'],
+        defaultId: 0,
+        cancelId: 1,
+        title: 'Quit Baton?',
+        message: `${n} agent session${n === 1 ? ' is' : 's are'} still running.`,
+        detail: 'They stop when Baton quits. Their tabs reopen and resume next time if "Restore tabs" is on.',
+      });
+      if (r === 1) {
+        e.preventDefault();
+        return;
+      }
+    }
+    quitConfirmed = true;
+  });
+  win.on('closed', () => {
+    win = null;
+  });
+}
+
+function openExternal(url: string) {
+  if (/^https?:\/\//i.test(url)) shell.openExternal(url).catch(() => undefined);
+}
+
+// ---------- IPC ----------
+
+function registerIpc() {
+  handle('init', (): InitialState => {
+    const settings = loadSettings();
+    let restore: SavedTab[] = [];
+    if (settings.restoreTabs && (!SMOKE || /restore/.test(process.env.BATON_SMOKE_SCENE || ''))) {
+      restore = (loadState().tabs || []).filter((t) => t && KINDS.has(t.kind) && typeof t.cwd === 'string' && fs.existsSync(t.cwd));
+    }
+    for (const p of cached('projects', 5000, listProjects)) {
+      try {
+        if (p.exists && isLinked(p.path)) noteLinked(p.path);
+      } catch {
+        /* unreadable folder */
+      }
+    }
+    return { platform: process.platform, home: homeDir(), settings, restore, smoke: SMOKE, smokeScene: SMOKE ? process.env.BATON_SMOKE_SCENE || '' : '', version: app.getVersion() };
+  });
+
+  handle('projects:list', (): Project[] => cached('projects', 4000, listProjects));
+  handle('sessions:list', (q: SessionQueryArgs): SessionInfo[] => {
+    const query: SessionQueryArgs = {
+      project: optStr(q?.project),
+      agent: q?.agent && AGENTS.has(q.agent) ? q.agent : undefined,
+      limit: q?.limit != null ? int(q.limit, 1, 500) : undefined,
+      search: optStr(q?.search, 200),
+    };
+    return cached(`sessions:${JSON.stringify(query)}`, 4000, () => listSessions(query));
+  });
+  handle('projects:pin', (p: unknown) => {
+    pinProject(dir(p));
+    invalidate();
+  });
+  handle('projects:unpin', (p: unknown) => {
+    unpinProject(str(p));
+    invalidate();
+  });
+  handle('projects:hide', (p: unknown) => {
+    hideProject(str(p));
+    invalidate();
+  });
+  handle('projects:openFolder', async () => {
+    if (!win) return null;
+    const r = await dialog.showOpenDialog(win, { title: 'Open folder', properties: ['openDirectory', 'createDirectory'] });
+    if (r.canceled || !r.filePaths[0]) return null;
+    pinProject(r.filePaths[0]);
+    invalidate();
+    return path.resolve(r.filePaths[0]);
+  });
+
+  handle('pty:spawn', (req: SpawnRequest): SpawnResult => {
+    if (!req || !KINDS.has(req.kind)) throw new Error('bad tab kind');
+    const cwd = dir(req.cwd);
+    const resumeId = req.kind === 'shell' ? undefined : sessionId(req.resumeId);
+    const prompt = req.kind === 'shell' ? undefined : optStr(req.prompt, 100000);
+    const r = ptys.spawn({ kind: req.kind, cwd, resumeId, prompt }, int(req.cols, 2, 1000), int(req.rows, 1, 500));
+    invalidate();
+    return { ...r, kind: req.kind, cwd };
+  });
+  handle('pty:restart', (id: unknown, cols: unknown, rows: unknown): SpawnResult | null => {
+    const t = tabId(id);
+    const r = ptys.restart(t, int(cols, 2, 1000), int(rows, 1, 500));
+    const info = ptys.info(t);
+    return r && info ? { tabId: t, kind: info.kind, cwd: info.cwd, ...r } : null;
+  });
+  handle('pty:kill', (id: unknown) => {
+    if (typeof id === 'number' && ptys.has(id)) ptys.kill(id);
+  });
+  handle('pty:session', (id: unknown) => {
+    const t = tabId(id);
+    return ptys.discoverCodexSession(t);
+  });
+  ipcMain.on('pty:write', (e, id: unknown, data: unknown) => {
+    if (!win || e.sender !== win.webContents) return;
+    if (typeof id !== 'number' || typeof data !== 'string' || data.length > 4 * 1024 * 1024) return;
+    ptys.write(id, data);
+  });
+  ipcMain.on('pty:resize', (e, id: unknown, cols: unknown, rows: unknown) => {
+    if (!win || e.sender !== win.webContents) return;
+    if (typeof id !== 'number' || typeof cols !== 'number' || typeof rows !== 'number') return;
+    ptys.resize(id, cols, rows);
+  });
+
+  handle('handoff', (id: unknown, reason: unknown): HandoffResult => {
+    const t = tabId(id);
+    const info = ptys.info(t)!;
+    if (info.kind === 'shell') throw new Error('Hand off works from a Claude or Codex tab.');
+    const from = info.kind;
+    const to = otherAgent(from);
+    const sid = info.kind === 'codex' ? ptys.discoverCodexSession(t) : info.sessionId;
+    const found = sid ? findSession(sid) : null;
+    const h = createHandoff({
+      from,
+      to,
+      project: info.cwd,
+      session: found || undefined,
+      reason: optStr(reason, 500),
+    });
+    invalidate();
+    return { from, to, cwd: info.cwd, prompt: h.prompt, relPath: h.relPath, file: h.file, sessionId: h.session?.id };
+  });
+  handle('usage', () => computeUsage());
+
+  handle('memory:get', (project: unknown): MemoryView => {
+    const p = optStr(project);
+    const hasProject = !!p && fs.existsSync(p);
+    return {
+      project: hasProject ? p : undefined,
+      projectEntries: hasProject ? readMemory('project', p) : [],
+      globalEntries: readMemory('global'),
+      linked: hasProject ? isLinked(p!) : false,
+      projectFile: hasProject ? projectMemoryFile(p!) : undefined,
+      globalFile: globalMemoryFile(),
+    };
+  });
+  handle('memory:add', (sc: unknown, text: unknown, project: unknown) => {
+    const s = scope(sc);
+    const t = str(text, 4000).trim();
+    if (!t) return;
+    addMemory({ scope: s, project: s === 'project' ? dir(project) : undefined, text: t, by: 'user' });
+  });
+  handle('memory:remove', (sc: unknown, id: unknown, project: unknown) => {
+    const s = scope(sc);
+    removeMemory(s, str(id, 64), s === 'project' ? dir(project) : undefined);
+  });
+  handle('memory:link', (project: unknown) => {
+    const p = dir(project);
+    linkMemory(p);
+    noteLinked(p);
+  });
+  handle('memory:unlink', (project: unknown) => {
+    unlinkMemory(dir(project));
+  });
+
+  handle('settings:get', () => loadSettings());
+  handle('settings:save', (patch: unknown) => {
+    const next = saveSettings(cleanSettings(patch));
+    invalidate();
+    pollUsage();
+    return next;
+  });
+  handle('settings:open', async () => {
+    const f = settingsFile();
+    if (!fs.existsSync(f)) saveSettings({});
+    await shell.openPath(f);
+  });
+  handle('open:path', async (p: unknown) => {
+    const target = path.resolve(str(p));
+    const st = fs.statSync(target);
+    // Folders and plain text only: never hand the OS something it might execute.
+    if (st.isDirectory() || /\.(md|json|txt)$/i.test(target)) await shell.openPath(target);
+    else throw new Error('Only folders and text files can be opened.');
+  });
+
+  ipcMain.on('state:tabs', (e, tabs: unknown) => {
+    if (!win || e.sender !== win.webContents || !Array.isArray(tabs)) return;
+    lastTabs = tabs
+      .filter((t): t is SavedTab => !!t && typeof t === 'object' && KINDS.has((t as SavedTab).kind) && typeof (t as SavedTab).cwd === 'string')
+      .slice(0, 50)
+      .map((t) => ({
+        kind: t.kind,
+        cwd: t.cwd,
+        sessionId: typeof t.sessionId === 'string' && /^[\w.-]{1,200}$/.test(t.sessionId) ? t.sessionId : undefined,
+        title: typeof t.title === 'string' ? t.title.slice(0, 200) : undefined,
+      }));
+  });
+  handle('clipboard:read', () => clipboard.readText());
+  handle('clipboard:write', (text: unknown) => clipboard.writeText(str(text, 16 * 1024 * 1024)));
+  ipcMain.on('window:reload', (e) => {
+    if (win && e.sender === win.webContents) {
+      persistTabs();
+      ptys.killAll();
+      win.webContents.reload();
+    }
+  });
+}
+
+function cleanSettings(raw: unknown): Partial<Settings> {
+  if (!raw || typeof raw !== 'object') throw new Error('bad settings');
+  const r = raw as Record<string, unknown>;
+  const out: Partial<Settings> = {};
+  const strings = ['shell', 'claudeCommand', 'codexCommand', 'fontFamily'] as const;
+  for (const k of strings) if (typeof r[k] === 'string') (out as any)[k] = (r[k] as string).slice(0, 1000);
+  const nums: [keyof Settings, number, number][] = [
+    ['codexHandoffPercent', 1, 100],
+    ['claudeHandoffPercent', 1, 100],
+    ['claudeTokenBudget', 0, 1e12],
+    ['fontSize', 8, 40],
+  ];
+  for (const [k, lo, hi] of nums) if (typeof r[k] === 'number' && Number.isFinite(r[k])) (out as any)[k] = Math.min(hi, Math.max(lo, r[k] as number));
+  for (const k of ['claudeArgs', 'codexArgs', 'projectRoots'] as const) {
+    if (Array.isArray(r[k])) (out as any)[k] = (r[k] as unknown[]).filter((x) => typeof x === 'string' && x.length < 2000).slice(0, 100);
+  }
+  if (r.handoffMode === 'off' || r.handoffMode === 'ask' || r.handoffMode === 'auto') out.handoffMode = r.handoffMode;
+  if (typeof r.restoreTabs === 'boolean') out.restoreTabs = r.restoreTabs;
+  return out;
+}
+
+// ---------- smoke test ----------
+
+function runSmoke() {
+  const shot = process.env.BATON_SMOKE_SHOT || path.join(process.cwd(), 'baton-smoke.png');
+  const wait = Number(process.env.BATON_SMOKE_WAIT || 4500);
+  win!.webContents.once('did-finish-load', () => {
+    setTimeout(async () => {
+      try {
+        const img = await win!.webContents.capturePage();
+        fs.writeFileSync(shot, img.toPNG());
+        console.log(`[smoke] screenshot: ${shot} (${img.getSize().width}x${img.getSize().height})`);
+      } catch (e) {
+        console.log(`[smoke] capture failed: ${(e as Error).message}`);
+      }
+      console.log(`[smoke] shell tab output seen: ${smokeSawOutput ? 'yes' : 'no'}`);
+      console.log(`[smoke] renderer console errors/warnings: ${consoleErrors.length}`);
+      for (const c of consoleErrors) console.log(`  ${c}`);
+      ptys.killAll();
+      app.exit(smokeSawOutput && !consoleErrors.some((c) => c.startsWith('[error]')) ? 0 : 1);
+    }, wait);
+  });
+}
+
+// ---------- app lifecycle ----------
+
+if (!SMOKE && !app.requestSingleInstanceLock()) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (!win) return;
+    if (win.isMinimized()) win.restore();
+    win.focus();
+  });
+
+  app.whenReady().then(() => {
+    if (process.platform === 'darwin') {
+      Menu.setApplicationMenu(Menu.buildFromTemplate([{ role: 'appMenu' }, { role: 'editMenu' }, { role: 'windowMenu' }]));
+    } else {
+      // No menu: its default accelerators (Ctrl+W, Ctrl+R) would fight the terminal for keys.
+      Menu.setApplicationMenu(null);
+    }
+    registerIpc();
+    createWindow();
+    if (SMOKE) runSmoke();
+    usageTimer = setInterval(pollUsage, 30000);
+    setTimeout(pollUsage, 1500);
+  });
+
+  app.on('before-quit', () => {
+    persistTabs();
+  });
+  app.on('window-all-closed', () => {
+    if (usageTimer) clearInterval(usageTimer);
+    ptys.killAll();
+    app.quit();
+  });
+}

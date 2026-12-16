@@ -1,0 +1,983 @@
+import type {
+  AgentKind,
+  InitialState,
+  LimitMatch,
+  Project,
+  SavedTab,
+  SessionInfo,
+  Settings,
+  TabKind,
+  UsagePayload,
+} from '../preload/api';
+import { openPalette, openSettings, renderMemory, toggleMemory, memoryOpen, type Action, type Ctx } from './panels';
+import { TermView } from './term';
+import { anyModalOpen, confirmDialog, toast } from './ui';
+import { AGENT_BADGE, AGENT_NAME, AGENT_SHORT, api, baseName, clear, fmtAgo, h, sameDir, setHome, shortPath, truncate } from './util';
+
+// ---------------------------------------------------------------- state
+
+interface Tab {
+  key: number;
+  id: number;
+  kind: TabKind;
+  cwd: string;
+  sessionId?: string;
+  title: string;
+  fixedTitle?: string;
+  view: TermView;
+  exited: boolean;
+  exitCode?: number;
+  lastOutput: number;
+  lastInput: number;
+  limit: LimitMatch | null;
+  autoHandedOff: boolean;
+  usageBannerShown: boolean;
+  status: Status;
+  el: HTMLDivElement | null;
+}
+type Status = 'starting' | 'working' | 'idle' | 'limit' | 'exited';
+
+const S = {
+  init: null as unknown as InitialState,
+  settings: null as unknown as Settings,
+  tabs: [] as Tab[],
+  active: null as Tab | null,
+  projects: [] as Project[],
+  selected: null as string | null,
+  expanded: new Set<string>(),
+  sessionsByProject: new Map<string, SessionInfo[]>(),
+  search: '',
+  searchSessions: [] as SessionInfo[],
+  usage: null as UsagePayload | null,
+  sidebarHidden: localStorage.getItem('sidebarHidden') === '1',
+  sidebarWidth: Number(localStorage.getItem('sidebarWidth')) || 300,
+};
+let nextKey = 1;
+const byId = new Map<number, Tab>();
+// Output or exits that arrive before spawn() resolves (e.g. "couldn't find claude").
+const early = new Map<number, { data: string[]; exit?: number }>();
+
+const $ = (id: string) => document.getElementById(id)!;
+const el = {
+  sidebar: $('sidebar'),
+  resizer: $('sb-resizer'),
+  tabbar: $('tabbar'),
+  panes: $('panes'),
+  welcome: $('welcome'),
+  memory: $('memory'),
+  status: $('statusbar'),
+};
+
+// ---------------------------------------------------------------- helpers
+
+function currentProject(): string {
+  return S.active?.cwd || S.selected || S.init.home;
+}
+
+function projectName(p: string): string {
+  return S.projects.find((x) => sameDir(x.path, p))?.name || baseName(p);
+}
+
+function tabLabel(t: Tab): string {
+  if (t.fixedTitle) return truncate(t.fixedTitle, 34);
+  return `${projectName(t.cwd)} · ${AGENT_SHORT[t.kind]}`;
+}
+
+function resumeCommand(kind: AgentKind, id: string): string {
+  return kind === 'claude' ? `${S.settings.claudeCommand || 'claude'} --resume ${id}` : `${S.settings.codexCommand || 'codex'} resume ${id}`;
+}
+
+function persistTabs() {
+  const tabs: SavedTab[] = S.tabs.map((t) => ({ kind: t.kind, cwd: t.cwd, sessionId: t.sessionId, title: t.fixedTitle }));
+  api().saveTabs(tabs);
+}
+
+// ---------------------------------------------------------------- tabs
+
+interface OpenOpts {
+  kind: TabKind;
+  cwd: string;
+  resumeId?: string;
+  prompt?: string;
+  title?: string;
+  activate?: boolean;
+}
+
+async function openTab(o: OpenOpts): Promise<Tab | null> {
+  if (o.resumeId) {
+    const open = S.tabs.find((t) => t.sessionId === o.resumeId);
+    if (open) {
+      activate(open);
+      return open;
+    }
+  }
+  const view = new TermView(el.panes, { family: S.settings.fontFamily, size: S.settings.fontSize }, {
+    onInput: (d) => onInput(tab, d),
+    onResize: (c, r) => {
+      if (tab.id && !tab.exited) api().resize(tab.id, c, r);
+    },
+    isAppKey: (e) => !!binding(e),
+    onCopied: (n) => toast(`Copied ${n} character${n === 1 ? '' : 's'}`, { ms: 1400 }),
+  });
+  const tab: Tab = {
+    key: nextKey++,
+    id: 0,
+    kind: o.kind,
+    cwd: o.cwd,
+    sessionId: o.resumeId,
+    title: '',
+    fixedTitle: o.title,
+    view,
+    exited: false,
+    lastOutput: 0,
+    lastInput: 0,
+    limit: null,
+    autoHandedOff: false,
+    usageBannerShown: false,
+    status: 'starting',
+    el: null,
+  };
+  tab.title = tabLabel(tab);
+  S.tabs.push(tab);
+  const activateIt = o.activate !== false || !S.active;
+  if (activateIt) activate(tab);
+  else {
+    view.show();
+    view.hide();
+  }
+  renderTabs();
+  try {
+    const r = await api().spawn({ kind: o.kind, cwd: o.cwd, resumeId: o.resumeId, prompt: o.prompt, cols: view.cols, rows: view.rows });
+    tab.id = r.tabId;
+    tab.sessionId = r.sessionId || tab.sessionId;
+    byId.set(r.tabId, tab);
+    const pending = early.get(r.tabId);
+    if (pending) {
+      early.delete(r.tabId);
+      for (const d of pending.data) onData(r.tabId, d);
+      if (pending.exit != null) onExit(r.tabId, pending.exit);
+    }
+  } catch (e) {
+    tab.exited = true;
+    tab.exitCode = -1;
+    view.write(`\x1b[31m${errMsg(e)}\x1b[0m\r\n`);
+  }
+  updateStatuses();
+  renderTabs();
+  renderStatus();
+  persistTabs();
+  if (S.tabs.length === 1) renderWelcome();
+  return tab;
+}
+
+function errMsg(e: unknown): string {
+  const m = e instanceof Error ? e.message : String(e);
+  return m.replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
+}
+
+function activate(tab: Tab | null) {
+  if (S.active && S.active !== tab) S.active.view.hide();
+  S.active = tab;
+  if (tab) {
+    tab.view.show();
+    requestAnimationFrame(() => tab.view.focus());
+  }
+  el.welcome.classList.toggle('hidden', S.tabs.length > 0);
+  renderTabs();
+  renderStatus();
+  if (memoryOpen()) renderMemory(ctx);
+  maybeUsageBanner();
+}
+
+async function closeTab(tab: Tab | null, force = false) {
+  if (!tab) return;
+  if (!force && tab.kind !== 'shell' && !tab.exited) {
+    const ok = await confirmDialog(
+      `Close ${AGENT_NAME[tab.kind]} tab?`,
+      `${AGENT_NAME[tab.kind]} is still running in ${shortPath(tab.cwd)}. Closing the tab stops it. You can resume the session later from the sidebar.`,
+      'Close tab',
+      true,
+    );
+    if (!ok) return;
+  }
+  const idx = S.tabs.indexOf(tab);
+  if (idx < 0) return;
+  S.tabs.splice(idx, 1);
+  if (tab.id) {
+    byId.delete(tab.id);
+    api().kill(tab.id);
+  }
+  tab.view.dispose();
+  if (S.active === tab) {
+    S.active = null;
+    activate(S.tabs[Math.min(idx, S.tabs.length - 1)] || null);
+  }
+  if (!S.tabs.length) renderWelcome();
+  renderTabs();
+  renderStatus();
+  persistTabs();
+}
+
+function cycle(delta: number) {
+  if (!S.tabs.length) return;
+  const i = S.active ? S.tabs.indexOf(S.active) : 0;
+  activate(S.tabs[(i + delta + S.tabs.length) % S.tabs.length]);
+}
+
+function onInput(tab: Tab, d: string) {
+  if (tab.exited) {
+    if (d.includes('\r')) restartTab(tab);
+    return;
+  }
+  if (!tab.id) return;
+  tab.lastInput = Date.now();
+  api().write(tab.id, d);
+}
+
+async function restartTab(tab: Tab) {
+  if (!tab.id) {
+    // Spawn never succeeded (bad folder etc.): start over with a fresh request.
+    const idx = S.tabs.indexOf(tab);
+    await closeTab(tab, true);
+    const t = await openTab({ kind: tab.kind, cwd: tab.cwd, resumeId: tab.sessionId, title: tab.fixedTitle });
+    if (t && idx >= 0) {
+      S.tabs.splice(S.tabs.indexOf(t), 1);
+      S.tabs.splice(Math.min(idx, S.tabs.length), 0, t);
+      renderTabs();
+    }
+    return;
+  }
+  tab.view.write('\r\n');
+  tab.exited = false;
+  tab.limit = null;
+  tab.autoHandedOff = false;
+  tab.usageBannerShown = false;
+  clear(tab.view.banners);
+  try {
+    const r = await api().restart(tab.id, tab.view.cols, tab.view.rows);
+    if (r?.sessionId) tab.sessionId = r.sessionId;
+  } catch (e) {
+    tab.exited = true;
+    tab.view.write(`\x1b[31m${errMsg(e)}\x1b[0m\r\n`);
+  }
+  updateStatuses();
+  persistTabs();
+}
+
+function onData(id: number, d: string) {
+  const tab = byId.get(id);
+  if (!tab) {
+    const e = early.get(id) || { data: [] };
+    e.data.push(d);
+    early.set(id, e);
+    return;
+  }
+  tab.view.write(d);
+  // Echo of what was just typed isn't "working".
+  if (Date.now() - tab.lastInput > 250) tab.lastOutput = Date.now();
+}
+
+function onExit(id: number, code: number) {
+  const tab = byId.get(id);
+  if (!tab) {
+    const e = early.get(id) || { data: [] };
+    e.exit = code;
+    early.set(id, e);
+    return;
+  }
+  tab.exited = true;
+  tab.exitCode = code;
+  const codeStr = code === -1 ? 'did not start' : `exited with code ${code}`;
+  tab.view.write(`\r\n\x1b[90m[${codeStr}. Press Enter to restart, Ctrl+Shift+W to close]\x1b[0m\r\n`);
+  updateStatuses();
+}
+
+function computeStatus(t: Tab, now: number): Status {
+  if (t.exited) return 'exited';
+  if (t.limit?.kind === 'hit') return 'limit';
+  if (!t.id) return 'starting';
+  return now - t.lastOutput < 2000 ? 'working' : 'idle';
+}
+
+function updateStatuses() {
+  const now = Date.now();
+  let changed = false;
+  for (const t of S.tabs) {
+    const st = computeStatus(t, now);
+    if (st !== t.status) {
+      t.status = st;
+      changed = true;
+    }
+  }
+  if (changed) renderTabs();
+}
+
+const STATUS_TEXT: Record<Status, string> = { starting: 'starting', working: 'working', idle: 'idle', limit: 'limit', exited: 'exited' };
+
+function renderTabs() {
+  clear(el.tabbar);
+  const list = h('div.tabs');
+  S.tabs.forEach((t, i) => {
+    t.title = tabLabel(t);
+    const tip = [
+      t.fixedTitle || t.title,
+      `${AGENT_NAME[t.kind]} in ${t.cwd}`,
+      t.sessionId ? `Session ${t.sessionId}` : '',
+      i < 9 ? `Ctrl+${i + 1}` : '',
+    ]
+      .filter(Boolean)
+      .join('\n');
+    const node = h(
+      'div.tab',
+      {
+        class: `kind-${t.kind} st-${t.status}${t === S.active ? ' active' : ''}`,
+        title: tip,
+        onmousedown: (e: MouseEvent) => {
+          if (e.button === 1) {
+            e.preventDefault();
+            closeTab(t);
+          } else if (e.button === 0) activate(t);
+        },
+      },
+      h('span.dot'),
+      h('span.tab-title', null, t.title),
+      t.status === 'idle' || t.status === 'starting' ? null : h('span.tab-status', null, STATUS_TEXT[t.status]),
+      h(
+        'button.tab-close',
+        {
+          title: 'Close (Ctrl+Shift+W)',
+          onmousedown: (e: MouseEvent) => e.stopPropagation(),
+          onclick: (e: MouseEvent) => {
+            e.stopPropagation();
+            closeTab(t);
+          },
+        },
+        '×',
+      ),
+    );
+    t.el = node;
+    list.append(node);
+  });
+  const add = h('div.tab-new', null,
+    h('button.icon-btn', { title: 'New shell tab (Ctrl+Shift+T)', onclick: () => newTab('shell') }, '+'),
+    h('button.chip.kind-claude', { title: 'New Claude Code tab', onclick: () => newTab('claude') }, 'Claude'),
+    h('button.chip.kind-codex', { title: 'New Codex tab', onclick: () => newTab('codex') }, 'Codex'),
+  );
+  el.tabbar.append(list, add);
+  const act = list.querySelector('.tab.active') as HTMLElement | null;
+  act?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+}
+
+function newTab(kind: TabKind, cwd = currentProject()) {
+  return openTab({ kind, cwd });
+}
+
+// ---------------------------------------------------------------- banners & handoff
+
+interface BannerAction {
+  label: string;
+  primary?: boolean;
+  run: () => void;
+}
+
+function showBanner(tab: Tab, key: string, tone: 'hit' | 'soft', text: string, actions: BannerAction[]) {
+  if (tab.view.banners.querySelector(`[data-key="${CSS.escape(key)}"]`)) return;
+  const b = h('div.banner', { class: `tone-${tone}`, 'data-key': key }, h('span.banner-text', null, text));
+  for (const a of actions) {
+    b.append(h('button.btn.btn-small', { class: a.primary ? 'btn-primary' : '', onclick: () => (b.remove(), a.run(), tab.view.fit()) }, a.label));
+  }
+  b.append(h('button.icon-btn', { title: 'Dismiss', onclick: () => (b.remove(), tab.view.fit()) }, '×'));
+  tab.view.banners.append(b);
+  tab.view.fit();
+}
+
+async function handoff(tab: Tab | null = S.active, reason?: string) {
+  if (!tab) return toast('Open a Claude or Codex tab to hand off.');
+  if (tab.kind === 'shell') return toast('Hand off works from a Claude or Codex tab.', { tone: 'warn' });
+  if (!tab.id) return toast('This tab has not started yet.', { tone: 'warn' });
+  const to: AgentKind = tab.kind === 'claude' ? 'codex' : 'claude';
+  try {
+    const r = await api().handoff(tab.id, reason);
+    clear(tab.view.banners);
+    tab.view.fit();
+    await openTab({ kind: r.to, cwd: r.cwd, prompt: r.prompt });
+    toast(`Handed off to ${AGENT_SHORT[r.to]}. Brief saved to ${r.relPath}`, {
+      tone: 'ok',
+      ms: 8000,
+      action: { label: 'Open brief', run: () => api().openPath(r.file) },
+    });
+  } catch (e) {
+    toast(`Hand off to ${AGENT_SHORT[to]} failed: ${errMsg(e)}`, { tone: 'error', ms: 8000 });
+  }
+}
+
+function onLimit(id: number, m: LimitMatch) {
+  const tab = byId.get(id);
+  if (!tab || tab.kind === 'shell') return;
+  const name = AGENT_NAME[m.agent];
+  const other = AGENT_SHORT[m.agent === 'claude' ? 'codex' : 'claude'];
+  const reset = m.resetsAt
+    ? ` (resets ${new Date(m.resetsAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })})`
+    : m.resetText
+      ? ` (resets ${m.resetText})`
+      : '';
+  const mode = S.settings.handoffMode;
+  if (m.kind === 'hit') {
+    tab.limit = m;
+    updateStatuses();
+    if (mode === 'auto') {
+      if (!tab.autoHandedOff) {
+        tab.autoHandedOff = true;
+        toast(`${name} hit its usage limit${reset}. Handing off to ${other}…`, { tone: 'warn' });
+        handoff(tab, `${name} hit its usage limit${reset}`);
+      }
+    } else if (mode === 'ask') {
+      tab.view.banners.querySelector('[data-key="usage"]')?.remove();
+      tab.usageBannerShown = true;
+      showBanner(tab, `hit:${m.text}`, 'hit', `${name} hit its usage limit${reset}. Hand off to ${other}?`, [
+        { label: 'Hand off', primary: true, run: () => handoff(tab, `${name} hit its usage limit${reset}`) },
+        { label: 'Dismiss', run: () => undefined },
+      ]);
+    }
+    if (tab !== S.active) toast(`${name} in "${tab.title}" hit its usage limit${reset}.`, { tone: 'warn', action: { label: 'Show', run: () => activate(tab) } });
+  } else if (mode !== 'off') {
+    const pct = m.percent != null ? ` (${Math.round(m.percent)}% used)` : '';
+    showBanner(tab, `near:${m.text}`, 'soft', `${name} is close to its usage limit${pct}${reset}. Hand off to ${other} now?`, [
+      { label: 'Hand off', run: () => handoff(tab, `${name} was close to its usage limit${pct}`) },
+    ]);
+  }
+}
+
+function maybeUsageBanner() {
+  const t = S.active;
+  const u = S.usage;
+  if (!t || !u || t.kind === 'shell' || t.exited || t.usageBannerShown || S.settings.handoffMode === 'off') return;
+  if (!u.offer[t.kind]) return;
+  t.usageBannerShown = true;
+  if (t.limit || t.view.banners.querySelector('[data-key^="hit:"],[data-key^="near:"]')) return;
+  const usage = u[t.kind];
+  const name = AGENT_NAME[t.kind];
+  const other = AGENT_SHORT[t.kind === 'claude' ? 'codex' : 'claude'];
+  const what = usage.limited ? 'is out of usage' : `is at ${usage.summary.replace(/^\w+:?\s*/, '')} of its usage window`;
+  showBanner(t, 'usage', 'soft', `${name} ${what}. Hand off to ${other}?`, [
+    { label: 'Hand off', run: () => handoff(t, `${name} ${what}`) },
+  ]);
+}
+
+// ---------------------------------------------------------------- sidebar
+
+async function refreshSidebar() {
+  try {
+    S.projects = await api().listProjects();
+    const want = new Set(S.expanded);
+    await Promise.all(
+      [...want].map(async (p) => {
+        S.sessionsByProject.set(p, await api().listSessions({ project: p, limit: 40 }));
+      }),
+    );
+    S.searchSessions = S.search ? await api().listSessions({ search: S.search, limit: 30 }) : [];
+  } catch (e) {
+    console.warn('refresh failed', e);
+  }
+  renderSidebar();
+  if (!S.tabs.length) renderWelcome();
+  renderTabs();
+}
+
+let searchInput: HTMLInputElement;
+let sbList: HTMLDivElement;
+
+function buildSidebar() {
+  searchInput = h('input.sb-search', { placeholder: 'Search projects and sessions', spellcheck: false, type: 'search' });
+  let t = 0;
+  searchInput.addEventListener('input', () => {
+    S.search = searchInput.value.trim();
+    renderSidebar();
+    clearTimeout(t);
+    t = window.setTimeout(async () => {
+      S.searchSessions = S.search ? await api().listSessions({ search: S.search, limit: 30 }) : [];
+      renderSidebar();
+    }, 180);
+  });
+  searchInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      searchInput.value = '';
+      S.search = '';
+      renderSidebar();
+      S.active?.view.focus();
+    }
+  });
+  sbList = h('div.sb-list');
+  el.sidebar.append(
+    h('div.sb-head', null,
+      h('div.brand', null, h('span.brand-mark'), 'Baton'),
+      h('button.btn.btn-small', { title: 'Add any folder as a pinned project', onclick: openFolder }, 'Open folder…'),
+    ),
+    h('div.sb-searchwrap', null, searchInput),
+    sbList,
+  );
+  // Drag to resize.
+  el.resizer.addEventListener('mousedown', (e) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startW = S.sidebarWidth;
+    const move = (ev: MouseEvent) => {
+      S.sidebarWidth = Math.min(560, Math.max(200, startW + ev.clientX - startX));
+      applySidebar();
+    };
+    const up = () => {
+      window.removeEventListener('mousemove', move);
+      window.removeEventListener('mouseup', up);
+      localStorage.setItem('sidebarWidth', String(S.sidebarWidth));
+      document.body.classList.remove('resizing');
+    };
+    document.body.classList.add('resizing');
+    window.addEventListener('mousemove', move);
+    window.addEventListener('mouseup', up);
+  });
+  applySidebar();
+}
+
+function applySidebar() {
+  document.documentElement.style.setProperty('--sidebar-w', `${S.sidebarWidth}px`);
+  document.body.classList.toggle('sidebar-hidden', S.sidebarHidden);
+}
+
+function toggleSidebar() {
+  S.sidebarHidden = !S.sidebarHidden;
+  localStorage.setItem('sidebarHidden', S.sidebarHidden ? '1' : '0');
+  applySidebar();
+  if (!S.sidebarHidden) searchInput.focus();
+}
+
+async function openFolder() {
+  const p = await api().openFolder();
+  if (!p) return;
+  S.selected = p;
+  S.expanded.add(p);
+  await refreshSidebar();
+  toast(`Pinned ${shortPath(p)}`, { tone: 'ok', ms: 2500 });
+}
+
+async function selectProject(p: string, toggle = true) {
+  const was = S.expanded.has(p);
+  S.selected = p;
+  if (toggle && was) S.expanded.delete(p);
+  else S.expanded.add(p);
+  renderSidebar();
+  renderStatus();
+  if (S.expanded.has(p)) {
+    S.sessionsByProject.set(p, await api().listSessions({ project: p, limit: 40 }));
+    renderSidebar();
+  }
+  if (memoryOpen()) renderMemory(ctx);
+}
+
+function sessionRow(s: SessionInfo, showProject = false): HTMLElement {
+  const open = S.tabs.some((t) => t.sessionId === s.id);
+  return h(
+    'div.sess',
+    {
+      class: open ? 'open' : '',
+      title: `${s.title}\n${AGENT_NAME[s.agent]} session ${s.id}\n${s.cwd}${s.model ? `\nModel: ${s.model}` : ''}\nClick to ${open ? 'show its tab' : 'resume in a new tab'}`,
+      onclick: () => resumeSession(s),
+    },
+    h('span.badge', { class: `kind-${s.agent}` }, AGENT_BADGE[s.agent]),
+    h('span.sess-title', null, s.title || '(untitled)'),
+    h(
+      'span.sess-meta',
+      null,
+      showProject ? `${baseName(s.cwd)} · ` : '',
+      fmtAgo(s.updatedAt),
+      s.gitBranch ? h('span.branch', null, s.gitBranch) : null,
+    ),
+  );
+}
+
+function renderSidebar() {
+  if (!sbList) return;
+  const scroll = sbList.scrollTop;
+  clear(sbList);
+  const q = S.search.toLowerCase();
+  const projects = q ? S.projects.filter((p) => `${p.name} ${p.path}`.toLowerCase().includes(q)) : S.projects;
+  sbList.append(h('div.sb-section', null, 'Projects', h('span.count', null, String(projects.length))));
+  if (!projects.length) {
+    sbList.append(
+      h('div.sb-empty', null, q ? 'No projects match.' : 'No projects yet. Run Claude Code or Codex in a folder, or use Open folder… to add one.'),
+    );
+  }
+  for (const p of projects) {
+    const selected = S.selected != null && sameDir(S.selected, p.path);
+    const expanded = S.expanded.has(p.path);
+    const act = (label: string, title: string, fn: () => void, cls = '') =>
+      h(`button.chip${cls ? '.' + cls : ''}` as 'button', {
+        title,
+        onclick: (e: MouseEvent) => {
+          e.stopPropagation();
+          fn();
+        },
+      }, label);
+    const row = h(
+      'div.proj',
+      { class: `${selected ? 'selected' : ''} ${expanded ? 'expanded' : ''} ${p.exists ? '' : 'missing'}`, onclick: () => selectProject(p.path) },
+      h('div.proj-line', null,
+        h('span.caret', null, expanded ? '▾' : '▸'),
+        h('span.proj-name', null, p.name),
+        p.pinned ? h('span.pin', { title: 'Pinned' }, '•') : null,
+        h('span.proj-ago', null, p.lastActive ? fmtAgo(p.lastActive) : ''),
+      ),
+      h('div.proj-path', { title: p.path }, shortPath(p.path)),
+      h('div.proj-meta', null,
+        h('span.kind-claude-text', null, `Claude ${p.claudeSessions}`),
+        ' · ',
+        h('span.kind-codex-text', null, `Codex ${p.codexSessions}`),
+        p.exists ? null : h('span.warn-text', null, ' · folder missing'),
+      ),
+      h('div.proj-actions', null,
+        act('+ Claude', 'New Claude Code tab here', () => openTab({ kind: 'claude', cwd: p.path }), 'kind-claude'),
+        act('+ Codex', 'New Codex tab here', () => openTab({ kind: 'codex', cwd: p.path }), 'kind-codex'),
+        act('+ Shell', 'New shell tab here', () => openTab({ kind: 'shell', cwd: p.path })),
+        act(p.pinned ? 'Unpin' : 'Pin', p.pinned ? 'Unpin project' : 'Pin to the top', async () => {
+          if (p.pinned) await api().unpinProject(p.path);
+          else await api().pinProject(p.path);
+          refreshSidebar();
+        }),
+        act('Hide', 'Hide from the sidebar (sessions are kept)', async () => {
+          await api().hideProject(p.path);
+          S.expanded.delete(p.path);
+          refreshSidebar();
+          toast(`Hid ${p.name}. Pin it again with Open folder…`, { ms: 3000 });
+        }),
+      ),
+    );
+    sbList.append(row);
+    if (expanded) {
+      const sess = S.sessionsByProject.get(p.path);
+      const box = h('div.sess-list');
+      if (!sess) box.append(h('div.sb-empty', null, 'Loading…'));
+      else if (!sess.length) box.append(h('div.sb-empty', null, 'No sessions yet. Start one with + Claude or + Codex.'));
+      else for (const s of sess) box.append(sessionRow(s));
+      sbList.append(box);
+    }
+  }
+  if (q) {
+    sbList.append(h('div.sb-section', null, 'Sessions', h('span.count', null, String(S.searchSessions.length))));
+    if (!S.searchSessions.length) sbList.append(h('div.sb-empty', null, 'No sessions match.'));
+    for (const s of S.searchSessions) sbList.append(sessionRow(s, true));
+  }
+  sbList.scrollTop = scroll;
+}
+
+function resumeSession(s: SessionInfo) {
+  const open = S.tabs.find((t) => t.sessionId === s.id);
+  if (open) return activate(open);
+  S.selected = s.cwd;
+  openTab({ kind: s.agent, cwd: s.cwd, resumeId: s.id, title: s.title });
+}
+
+// ---------------------------------------------------------------- welcome
+
+async function renderWelcome() {
+  if (S.tabs.length) {
+    el.welcome.classList.add('hidden');
+    return;
+  }
+  el.welcome.classList.remove('hidden');
+  let recent: SessionInfo[] = [];
+  try {
+    recent = await api().listSessions({ limit: 10 });
+  } catch {
+    /* empty list */
+  }
+  if (S.tabs.length) return;
+  clear(el.welcome);
+  const cwd = currentProject();
+  const shortcuts: [string, string][] = [
+    ['Ctrl+Shift+O', 'Go to anything'],
+    ['Ctrl+Shift+P', 'Commands'],
+    ['Ctrl+Shift+T', 'New shell tab'],
+    ['Ctrl+Shift+H', 'Hand off to the other agent'],
+    ['Ctrl+Shift+M', 'Shared memory'],
+    ['Ctrl+Shift+B', 'Toggle sidebar'],
+    ['Ctrl+Tab', 'Next tab'],
+    ['Ctrl+,', 'Settings'],
+  ];
+  el.welcome.append(
+    h('div.welcome-inner', null,
+      h('h1', null, 'Baton'),
+      h('p.lead', null, 'Claude Code and Codex side by side. One shared memory, and a handoff when one runs out of usage.'),
+      h('div.welcome-actions', null,
+        h('button.btn.btn-primary.kind-claude', { onclick: () => openTab({ kind: 'claude', cwd }) }, 'New Claude Code'),
+        h('button.btn.btn-primary.kind-codex', { onclick: () => openTab({ kind: 'codex', cwd }) }, 'New Codex'),
+        h('button.btn', { onclick: () => openTab({ kind: 'shell', cwd }) }, 'New shell'),
+        h('button.btn', { onclick: openFolder }, 'Open folder…'),
+        h('span.welcome-cwd', { title: cwd }, `in ${shortPath(cwd)}`),
+      ),
+      h('div.welcome-cols', null,
+        h('section.recent', null,
+          h('h2', null, 'Recent sessions'),
+          recent.length
+            ? h('div.recent-list', null, ...recent.map((s) =>
+                h('div.recent-row', null,
+                  h('span.badge', { class: `kind-${s.agent}` }, AGENT_BADGE[s.agent]),
+                  h('div.recent-main', null,
+                    h('div.recent-title', { title: s.title }, s.title || '(untitled)'),
+                    h('div.recent-meta', null, `${baseName(s.cwd)} · ${fmtAgo(s.updatedAt)}${s.gitBranch ? ` · ${s.gitBranch}` : ''}`),
+                  ),
+                  h('button.btn.btn-resume', { onclick: () => resumeSession(s) }, 'Resume'),
+                ),
+              ))
+            : h('p.muted', null, 'No Claude Code or Codex sessions found on this machine yet.'),
+        ),
+        h('section.keys', null,
+          h('h2', null, 'Keys'),
+          h('table.keytable', null, ...shortcuts.map(([k, d]) => h('tr', null, h('td', null, h('kbd', null, k)), h('td', null, d)))),
+        ),
+      ),
+    ),
+  );
+}
+
+// ---------------------------------------------------------------- status bar
+
+let usageEls: { claude: HTMLElement; codex: HTMLElement } | null = null;
+
+function meter(agent: AgentKind): HTMLElement {
+  return h('div.meter', { class: `kind-${agent}` }, h('span.meter-label', null, `${AGENT_SHORT[agent]} …`), h('span.meter-bar', null, h('span.meter-fill')));
+}
+
+function renderStatus() {
+  if (!usageEls) {
+    usageEls = { claude: meter('claude'), codex: meter('codex') };
+  }
+  clear(el.status);
+  const proj = currentProject();
+  const t = S.active;
+  const left = h('div.sb-left', null,
+    h('button.status-item', { title: `${proj}\nClick to open the folder`, onclick: () => api().openPath(proj) }, shortPath(proj)),
+  );
+  if (t) {
+    const label = t.kind === 'shell' ? 'Shell' : `${AGENT_SHORT[t.kind]} ${t.sessionId ? t.sessionId.slice(0, 8) : '(session pending)'}`;
+    left.append(
+      h('button.status-item', {
+        class: `kind-${t.kind}-text`,
+        title: t.kind !== 'shell' && t.sessionId ? `Session ${t.sessionId}\nClick to copy the resume command` : t.kind === 'shell' ? 'Shell tab' : 'Codex picks its session id once you send the first message',
+        onclick: async () => {
+          if (t.kind === 'shell') return;
+          if (!t.sessionId && t.id && t.kind === 'codex') t.sessionId = (await api().tabSession(t.id)) || undefined;
+          if (!t.sessionId) return toast('No session id yet. Send a message first.');
+          const cmd = resumeCommand(t.kind, t.sessionId);
+          await api().clipboardWrite(cmd);
+          toast(`Copied: ${cmd} (run it in ${shortPath(t.cwd)})`, { ms: 3500 });
+        },
+      }, label),
+    );
+  }
+  const right = h('div.sb-right', null,
+    usageEls.claude,
+    usageEls.codex,
+    h('button.status-btn', { title: 'Shared memory (Ctrl+Shift+M)', onclick: () => toggleMemory(ctx) }, 'Memory'),
+    h('button.status-btn.handoff-btn', {
+      title: 'Hand this tab off to the other agent (Ctrl+Shift+H)',
+      disabled: !t || t.kind === 'shell',
+      onclick: () => handoff(),
+    }, 'Hand off'),
+    h('button.status-btn', { title: 'Settings (Ctrl+,)', onclick: () => openSettings(ctx) }, 'Settings'),
+  );
+  el.status.append(left, right);
+  renderUsage();
+}
+
+function renderUsage() {
+  if (!usageEls || !S.usage) return;
+  for (const agent of ['claude', 'codex'] as const) {
+    const u = S.usage[agent];
+    const node = usageEls[agent];
+    const pct = u.percent;
+    node.classList.toggle('hot', S.usage.offer[agent]);
+    node.classList.toggle('unknown', pct == null);
+    (node.querySelector('.meter-label') as HTMLElement).textContent = u.summary;
+    (node.querySelector('.meter-fill') as HTMLElement).style.width = `${pct == null ? 0 : Math.min(100, Math.max(2, pct))}%`;
+    const reset = u.resetsAt ? `\nResets ${new Date(u.resetsAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}` : '';
+    node.title = `${u.summary}${reset}\n${u.detail}\n${u.exact ? 'Exact: reported by the agent.' : 'Estimated by Baton.'}`;
+  }
+}
+
+function onUsage(u: UsagePayload) {
+  S.usage = u;
+  renderUsage();
+  maybeUsageBanner();
+}
+
+// ---------------------------------------------------------------- keys & actions
+
+const isMacPlatform = () => S.init?.platform === 'darwin';
+
+function keyId(e: KeyboardEvent): string {
+  const mods: string[] = [];
+  if (e.ctrlKey || (isMacPlatform() && e.metaKey)) mods.push('ctrl');
+  if (e.shiftKey) mods.push('shift');
+  if (e.altKey) mods.push('alt');
+  let k: string;
+  if (e.code.startsWith('Key')) k = e.code.slice(3).toLowerCase();
+  else if (e.code.startsWith('Digit')) k = e.code.slice(5);
+  else if (e.code === 'Comma') k = ',';
+  else k = e.key.toLowerCase();
+  return [...mods, k].join('+');
+}
+
+const ACTIONS: Action[] = [
+  { id: 'new-claude', label: 'New Claude Code tab', keys: '', run: () => newTab('claude') },
+  { id: 'new-codex', label: 'New Codex tab', keys: '', run: () => newTab('codex') },
+  { id: 'new-shell', label: 'New shell tab', keys: 'Ctrl+Shift+T', run: () => newTab('shell') },
+  { id: 'handoff', label: 'Hand off to the other agent', keys: 'Ctrl+Shift+H', run: () => handoff() },
+  { id: 'memory', label: 'Toggle shared memory', keys: 'Ctrl+Shift+M', run: () => toggleMemory(ctx) },
+  { id: 'settings', label: 'Settings', keys: 'Ctrl+,', run: () => openSettings(ctx) },
+  { id: 'settings-json', label: 'Open settings.json', keys: '', run: () => api().openSettingsFile() },
+  { id: 'open-folder', label: 'Open folder…', keys: '', run: () => openFolder() },
+  { id: 'sidebar', label: 'Toggle sidebar', keys: 'Ctrl+Shift+B', run: () => toggleSidebar() },
+  { id: 'find', label: 'Find in terminal', keys: 'Ctrl+Shift+F', run: () => S.active?.view.openFind() },
+  { id: 'close-tab', label: 'Close tab', keys: 'Ctrl+Shift+W', run: () => closeTab(S.active) },
+  { id: 'restart-tab', label: 'Restart tab', keys: '', run: () => S.active && (S.active.exited ? restartTab(S.active) : toast('The tab is still running.')) },
+  { id: 'refresh', label: 'Refresh projects and sessions', keys: '', run: () => refreshSidebar() },
+  { id: 'reveal', label: 'Open project folder', keys: '', run: () => api().openPath(currentProject()) },
+  { id: 'reload', label: 'Reload window', keys: '', run: () => api().reload() },
+];
+
+const KEYS: Record<string, () => void> = {
+  'ctrl+shift+b': toggleSidebar,
+  'ctrl+shift+t': () => newTab('shell'),
+  'ctrl+shift+w': () => closeTab(S.active),
+  'ctrl+tab': () => cycle(1),
+  'ctrl+shift+tab': () => cycle(-1),
+  'ctrl+pagedown': () => cycle(1),
+  'ctrl+pageup': () => cycle(-1),
+  'ctrl+shift+h': () => handoff(),
+  'ctrl+shift+m': () => toggleMemory(ctx),
+  'ctrl+shift+p': () => openPalette(ctx, '>'),
+  'ctrl+shift+o': () => openPalette(ctx, ''),
+  'ctrl+,': () => openSettings(ctx),
+  'ctrl+shift+f': () => S.active?.view.openFind(),
+};
+for (let i = 1; i <= 9; i++) {
+  KEYS[`ctrl+${i}`] = () => {
+    const t = i === 9 ? S.tabs[S.tabs.length - 1] : S.tabs[i - 1];
+    if (t) activate(t);
+  };
+}
+
+function binding(e: KeyboardEvent): (() => void) | undefined {
+  if (e.type !== 'keydown') return undefined;
+  return KEYS[keyId(e)];
+}
+
+window.addEventListener(
+  'keydown',
+  (e) => {
+    const fn = binding(e);
+    if (!fn) return;
+    if (anyModalOpen()) return;
+    e.preventDefault();
+    e.stopPropagation();
+    fn();
+  },
+  true,
+);
+
+// ---------------------------------------------------------------- context for panels
+
+const ctx: Ctx = {
+  currentProject,
+  settings: () => S.settings,
+  applySettings(s: Settings) {
+    const fontChanged = s.fontFamily !== S.settings.fontFamily || s.fontSize !== S.settings.fontSize;
+    S.settings = s;
+    if (fontChanged) for (const t of S.tabs) t.view.setFont(s.fontFamily, s.fontSize);
+    refreshSidebar();
+    api().usage().then(onUsage, () => undefined);
+  },
+  actions: () => ACTIONS,
+  projects: () => S.projects,
+  openProject: (p: string) => {
+    selectProject(p, false);
+    openTab({ kind: 'shell', cwd: p });
+  },
+  resumeSession,
+  focusTerminal: () => S.active?.view.focus(),
+  memoryEl: el.memory,
+  onLayout: () => S.active?.view.fit(),
+};
+
+// ---------------------------------------------------------------- boot
+
+async function boot() {
+  S.init = await api().init();
+  S.settings = S.init.settings;
+  setHome(S.init.home);
+  document.body.classList.add(`os-${S.init.platform}`);
+
+  api().onData(onData);
+  api().onExit(onExit);
+  api().onLimit(onLimit);
+  api().onUsage(onUsage);
+  api().onSession((id, sid) => {
+    const t = byId.get(id);
+    if (!t) return;
+    t.sessionId = sid;
+    persistTabs();
+    if (t === S.active) renderStatus();
+  });
+
+  buildSidebar();
+  renderStatus();
+  renderTabs();
+  await refreshSidebar();
+  if (S.projects[0] && !S.selected) {
+    S.selected = S.projects[0].path;
+    S.expanded.add(S.projects[0].path);
+    refreshSidebar();
+  }
+  renderStatus();
+
+  const restore = S.init.restore;
+  if (restore.length) {
+    for (let i = 0; i < restore.length; i++) {
+      const r = restore[i];
+      await openTab({ kind: r.kind, cwd: r.cwd, resumeId: r.kind === 'shell' ? undefined : r.sessionId, title: r.title, activate: i === 0 });
+    }
+  } else if (S.init.smoke) {
+    await smokeScene(S.init.smokeScene.split(',').filter(Boolean));
+  } else {
+    renderWelcome();
+  }
+
+  api().usage().then(onUsage, () => undefined);
+  setInterval(updateStatuses, 1000);
+  setInterval(refreshSidebar, 10000);
+  window.addEventListener('focus', () => refreshSidebar());
+  window.addEventListener('beforeunload', persistTabs);
+}
+
+/** Stages UI states for the headless smoke test (BATON_SMOKE=1). */
+async function smokeScene(scenes: string[]) {
+  const cwd = S.selected || S.init.home;
+  if (scenes.includes('welcome')) {
+    renderWelcome();
+    return;
+  }
+  if (scenes.includes('missing')) await openTab({ kind: 'codex', cwd });
+  if (scenes.includes('agents')) {
+    await openTab({ kind: 'codex', cwd });
+    await openTab({ kind: 'claude', cwd });
+  }
+  const t = await openTab({ kind: 'shell', cwd: S.init.home, activate: !scenes.includes('agents') && !scenes.includes('missing') });
+  setTimeout(() => t?.id && api().write(t.id, 'echo baton-smoke-ok\r'), 900);
+  if (scenes.includes('memory')) setTimeout(() => toggleMemory(ctx, true), 600);
+  if (scenes.includes('palette')) setTimeout(() => openPalette(ctx, ''), 1500);
+  if (scenes.includes('settings')) setTimeout(() => openSettings(ctx), 1500);
+}
+
+boot().catch((e) => {
+  console.error('Baton failed to start', e);
+  document.body.append(h('pre.fatal', null, `Baton failed to start:\n${e?.stack || e}`));
+});

@@ -1,0 +1,207 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { codexDir } from './paths';
+import { listDirs, listFiles, parseJsonl, readHeadTail, readText, truncate } from './util';
+import type { SessionInfo, Transcript } from './types';
+import { matchLimit } from './detect';
+
+/** Codex rollout files: ~/.codex/sessions/YYYY/MM/DD/rollout-<time>-<uuid>.jsonl */
+export function listCodexRolloutFiles(): string[] {
+  const root = path.join(codexDir(), 'sessions');
+  const files: string[] = [];
+  const walk = (dir: string, depth: number) => {
+    files.push(...listFiles(dir, (n) => n.startsWith('rollout-') && n.endsWith('.jsonl')));
+    if (depth < 4) for (const d of listDirs(dir)) walk(d, depth + 1);
+  };
+  walk(root, 0);
+  return files;
+}
+
+/** Wrapper lines Codex injects as "user" content that are not real prompts. */
+export function isCodexInjected(text: string): boolean {
+  const t = text.trim();
+  return (
+    !t ||
+    t.startsWith('<environment_context>') ||
+    t.startsWith('<user_instructions>') ||
+    t.startsWith('<permissions') ||
+    t.startsWith('# AGENTS.md') ||
+    t.startsWith('<INSTRUCTIONS>')
+  );
+}
+
+function codexUserText(l: any): string | null {
+  if (l.type === 'event_msg' && l.payload?.type === 'user_message' && typeof l.payload.message === 'string') {
+    return isCodexInjected(l.payload.message) ? null : l.payload.message;
+  }
+  return null;
+}
+
+const cache = new Map<string, { key: string; info: SessionInfo | null }>();
+
+export function readCodexSession(file: string): SessionInfo | null {
+  let stat: fs.Stats;
+  try {
+    stat = fs.statSync(file);
+  } catch {
+    return null;
+  }
+  const key = `${stat.size}:${stat.mtimeMs}`;
+  const hit = cache.get(file);
+  if (hit && hit.key === key) return hit.info;
+  const { head, tail, size } = readHeadTail(file);
+  const headLines = parseJsonl(head);
+  const tailLines = parseJsonl(tail);
+  const meta = headLines.find((l) => l.type === 'session_meta')?.payload || headLines[0]?.payload;
+  const cwd = meta?.cwd || headLines.find((l) => l.payload?.cwd)?.payload?.cwd;
+  if (!meta || !cwd) {
+    cache.set(file, { key, info: null });
+    return null;
+  }
+  const idFromName = path.basename(file, '.jsonl').match(/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i)?.[1];
+  const id = meta.id || idFromName || path.basename(file, '.jsonl');
+  let firstPrompt: string | undefined;
+  for (const l of headLines) {
+    const t = codexUserText(l);
+    if (t) {
+      firstPrompt = t.trim();
+      break;
+    }
+  }
+  let title = '';
+  for (const l of headLines.concat(tailLines)) {
+    if (l.type === 'event_msg' && l.payload?.type === 'thread_name_updated' && l.payload.name) title = l.payload.name;
+  }
+  if (!title) title = firstPrompt ? truncate(firstPrompt, 80) : '(no prompt yet)';
+  const stamps = headLines.concat(tailLines).map((l) => Date.parse(l.timestamp)).filter((n) => !Number.isNaN(n));
+  const model = [...tailLines].reverse().find((l) => l.type === 'turn_context' && l.payload?.model)?.payload?.model;
+  const info: SessionInfo = {
+    agent: 'codex',
+    id,
+    cwd,
+    title: truncate(title, 100),
+    firstPrompt: firstPrompt ? truncate(firstPrompt, 400) : undefined,
+    createdAt: Date.parse(meta.timestamp) || (stamps.length ? Math.min(...stamps) : stat.mtimeMs),
+    updatedAt: Math.max(stat.mtimeMs, stamps.length ? Math.max(...stamps) : 0),
+    file,
+    sizeBytes: size,
+    gitBranch: meta.git?.branch,
+    model,
+  };
+  cache.set(file, { key, info });
+  return info;
+}
+
+export function listCodexSessions(): SessionInfo[] {
+  const out: SessionInfo[] = [];
+  for (const f of listCodexRolloutFiles()) {
+    const s = readCodexSession(f);
+    if (s) out.push(s);
+  }
+  return out;
+}
+
+/** Pull file paths out of an apply_patch body. */
+export function patchFiles(patch: string): string[] {
+  const out: string[] = [];
+  const re = /^\*\*\* (?:Update|Add|Delete) File: (.+)$/gm;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(patch))) out.push(m[1].trim());
+  return out;
+}
+
+export function loadCodexTranscript(file: string): Transcript {
+  const lines = parseJsonl(readText(file) || '');
+  const t: Transcript = { agent: 'codex', sessionId: '', cwd: '', turns: [], filesTouched: [], commands: [], limitHits: [] };
+  const touch = (f: string) => {
+    const i = t.filesTouched.indexOf(f);
+    if (i >= 0) t.filesTouched.splice(i, 1);
+    t.filesTouched.push(f);
+  };
+  for (const l of lines) {
+    const p = l.payload || {};
+    if (l.type === 'session_meta') {
+      t.sessionId = p.id || t.sessionId;
+      t.cwd = p.cwd || t.cwd;
+      continue;
+    }
+    const u = codexUserText(l);
+    if (u) {
+      t.turns.push({ role: 'user', text: u.trim(), ts: l.timestamp });
+      continue;
+    }
+    if (l.type === 'event_msg' && p.type === 'agent_message' && typeof p.message === 'string') {
+      t.turns.push({ role: 'assistant', text: p.message.trim(), ts: l.timestamp });
+      continue;
+    }
+    if (l.type === 'event_msg' && (p.type === 'error' || p.type === 'stream_error') && typeof p.message === 'string') {
+      if (matchLimit('codex', p.message)) t.limitHits.push({ ts: l.timestamp, text: truncate(p.message, 200) });
+      continue;
+    }
+    if (l.type === 'response_item') {
+      if (p.type === 'function_call' || p.type === 'local_shell_call') {
+        let args: any = {};
+        try {
+          args = typeof p.arguments === 'string' ? JSON.parse(p.arguments) : p.arguments || p.action || {};
+        } catch {
+          /* ignore */
+        }
+        const cmd = args.command;
+        const cmdStr = Array.isArray(cmd) ? cmd.join(' ') : typeof cmd === 'string' ? cmd : '';
+        if (cmdStr) {
+          if (cmdStr.includes('*** Begin Patch')) patchFiles(cmdStr).forEach(touch);
+          else t.commands.push(truncate(cmdStr.replace(/^bash -lc /, ''), 200));
+        }
+      } else if (p.type === 'custom_tool_call' && p.name === 'apply_patch' && typeof p.input === 'string') {
+        patchFiles(p.input).forEach(touch);
+      }
+    }
+  }
+  if (!t.sessionId) t.sessionId = path.basename(file, '.jsonl');
+  return t;
+}
+
+export interface CodexRateWindow {
+  usedPercent: number;
+  windowMinutes?: number;
+  resetsAt?: number;
+}
+export interface CodexRateLimits {
+  primary?: CodexRateWindow;
+  secondary?: CodexRateWindow;
+  observedAt: number;
+  file: string;
+}
+
+function toWindow(w: any, eventTs: number): CodexRateWindow | undefined {
+  if (!w || typeof w.used_percent !== 'number') return undefined;
+  let resetsAt: number | undefined;
+  if (typeof w.resets_at === 'number') resetsAt = w.resets_at > 1e12 ? w.resets_at : w.resets_at * 1000;
+  else if (typeof w.resets_in_seconds === 'number') resetsAt = eventTs + w.resets_in_seconds * 1000;
+  return { usedPercent: w.used_percent, windowMinutes: w.window_minutes ?? w.window_mins, resetsAt };
+}
+
+/** Latest rate-limit snapshot Codex itself recorded (from token_count events). This is exact, not estimated. */
+export function latestCodexRateLimits(maxFiles = 8): CodexRateLimits | null {
+  const files = listCodexRolloutFiles()
+    .map((f) => ({ f, m: fs.statSync(f).mtimeMs }))
+    .sort((a, b) => b.m - a.m)
+    .slice(0, maxFiles);
+  let best: CodexRateLimits | null = null;
+  for (const { f } of files) {
+    const { tail } = readHeadTail(f, 256 * 1024);
+    const lines = parseJsonl(tail);
+    for (let i = lines.length - 1; i >= 0; i--) {
+      const l = lines[i];
+      const rl = l.payload?.rate_limits;
+      if (l.type === 'event_msg' && l.payload?.type === 'token_count' && rl) {
+        const ts = Date.parse(l.timestamp) || 0;
+        if (!best || ts > best.observedAt) {
+          best = { primary: toWindow(rl.primary, ts), secondary: toWindow(rl.secondary, ts), observedAt: ts, file: f };
+        }
+        break;
+      }
+    }
+  }
+  return best;
+}

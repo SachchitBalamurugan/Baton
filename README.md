@@ -1,0 +1,127 @@
+# Baton
+
+One terminal for Claude Code and Codex on Windows. Open a project, see every Claude and Codex session it has, resume any of them in a tab, keep one shared memory that both agents read and write, and pass the work to the other agent when one runs out of usage.
+
+Baton is a desktop app (Electron, xterm.js, ConPTY through node-pty) plus a `baton` command line tool. It also runs on macOS and Linux, but Windows is the target.
+
+## What it does
+
+- **Projects and sessions.** The sidebar lists every folder Claude Code or Codex has worked in, with each session's first prompt, git branch and age. Click a session to resume it in a tab (`claude --resume <id>` or `codex resume <id>`), or start a new Claude, Codex or shell tab in that folder. Pin folders that no agent has touched yet.
+- **Tabs that come back.** Open tabs are saved and restored when Baton starts again, and agent tabs resume their own session.
+- **Go to anything and commands.** Ctrl+Shift+O searches projects and sessions. Ctrl+Shift+P runs commands.
+- **Tab status.** Each tab shows starting, working, idle, limit or exited.
+- **Shared memory.** One Markdown file per project (`.baton/memory.md`) and one global file (`~/.baton/memory/global.md`). Both agents can read and add to it through Baton's MCP server, and `baton memory link` adds a short block to `CLAUDE.md` and `AGENTS.md` so each agent loads it at startup.
+- **Usage meters.** The status bar shows how much of each agent's usage window is gone.
+- **Handoff.** When an agent hits its limit (or gets close), Baton offers to hand off. A handoff writes a brief to `.baton/handoffs/` with the original task, where the work stopped, the recent conversation, the files changed, the git state and the shared memory, then opens the other agent in the same folder with a prompt to read that brief and continue. Set the handoff to ask, automatic or off in Settings.
+
+## What is detected and what is estimated
+
+| | How Baton knows | Accuracy |
+|---|---|---|
+| Codex usage % (5 hour and weekly) | Codex writes its own rate limit numbers into its session logs | Exact, as of the last Codex reply |
+| Codex limit hit | The limit message in the terminal or the log | Exact |
+| Claude Code limit hit | The limit message in the terminal or the transcript, including the reset time when shown | Exact |
+| Claude Code usage % | Tokens used in the current 5 hour block, divided by a budget | **Estimate.** Claude Code does not report its remaining usage. Baton learns the budget from the token count at your last real limit hit, or you can set `claudeTokenBudget` in settings |
+
+## Install and run on Windows
+
+You need [Node.js 22 or newer](https://nodejs.org), Git, and at least one of Claude Code or Codex already installed and signed in.
+
+```powershell
+git clone https://github.com/SachchitBalamurugan/baton.git
+cd baton
+npm install
+npm start
+```
+
+`npm start` builds and opens the app. To get the `baton` command everywhere:
+
+```powershell
+npm link
+baton help
+```
+
+To let both agents use the shared memory, run this once. It registers Baton's MCP server with Claude Code (`claude mcp add --scope user`) and adds a `[mcp_servers.baton]` block to `~/.codex/config.toml`. Use `--dry-run` first to see exactly what it would change.
+
+```powershell
+baton setup --dry-run
+baton setup
+```
+
+### Installer
+
+`npm run dist:win` builds an NSIS installer and a portable .exe into `release/`. The GitHub Actions workflow builds the same on every push; download them from the run's artifacts. The builds are not code signed yet, so Windows SmartScreen will warn on first run.
+
+## Command line
+
+```text
+baton                      open the desktop app
+baton projects             list projects
+baton sessions [dir]       sessions for a project (--all, -a claude|codex, -n 20)
+baton resume <id>          resume a session by id or unique prefix
+baton last [claude|codex]  resume the newest session in this folder
+baton new claude|codex|shell [dir] [prompt...]
+baton memory               show project and global memory
+baton memory add <text>    add a fact (--global, --tag x)
+baton memory rm <id>
+baton memory search <q>
+baton memory link | unlink
+baton usage                usage for both agents
+baton handoff [--from claude] [--reason ...] [--no-start]
+baton setup [--dry-run]
+baton mcp                  MCP server on stdio (agents start this)
+```
+
+Add `--json` to projects, sessions, memory and usage for scripts.
+
+## Keyboard
+
+| Keys | Action |
+|---|---|
+| Ctrl+Shift+O | Go to anything |
+| Ctrl+Shift+P | Commands |
+| Ctrl+Shift+T | New shell tab |
+| Ctrl+Shift+W | Close tab |
+| Ctrl+Shift+H | Hand off to the other agent |
+| Ctrl+Shift+M | Shared memory |
+| Ctrl+Shift+F | Find in terminal |
+| Ctrl+Shift+B | Toggle sidebar |
+| Ctrl+Tab, Ctrl+1 to 9 | Switch tabs |
+| Ctrl+Shift+C / V | Copy / paste (Ctrl+C copies when text is selected) |
+| Ctrl+, | Settings |
+
+Plain Ctrl keys go to the terminal, so Claude Code, Codex and your shell keep all of theirs.
+
+## Accounts and keys
+
+Baton never asks for or stores API keys. It starts `claude` and `codex` as you would in a terminal, so each uses its own sign-in. It reads their local session files (`~/.claude/projects`, `~/.codex/sessions`, or `CLAUDE_CONFIG_DIR` and `CODEX_HOME`) and never changes them.
+
+Settings live in `~/.baton/settings.json`.
+
+## How it compares to Rex
+
+Rex by Superlogical is a native terminal built for agent work. It is closed source, so nothing here comes from its code. Baton was built from Rex's public docs and site.
+
+Matched: projects and persistent sessions, resuming Claude sessions, a command palette and go to anything, per-tab agent status, a CLI with `--json`, restoring tabs on start.
+
+Added or different:
+- Works on Windows today (Rex's Windows app is in early access).
+- Codex sessions sit next to Claude sessions and resume the same way.
+- One shared memory for both agents, through MCP and `CLAUDE.md` / `AGENTS.md`.
+- Usage meters and limit detection, with a handoff brief when one agent runs out.
+
+Rex has things Baton does not yet: split panes, a GPU renderer, its own status protocol for any tool, and remote servers.
+
+## Develop
+
+```powershell
+npm run build     # TypeScript + renderer bundle
+npm test          # unit tests (node:test)
+npm run app       # run Electron on the last build
+```
+
+Code layout: `src/core` (sessions, usage, memory, handoff, launching), `src/cli`, `src/mcp`, `src/main` (Electron main and the pty manager), `src/preload`, `src/renderer` (UI).
+
+## License
+
+MIT

@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'"
+    />
+    <title>Baton</title>
+    <link rel="stylesheet" href="xterm.css" />
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <div id="app">
+      <aside id="sidebar"></aside>
+      <div id="sb-resizer" title="Drag to resize. Ctrl+Shift+B hides the sidebar."></div>
+      <main id="main">
+        <div id="tabbar"></div>
+        <div id="workspace">
+          <div id="panes"></div>
+          <div id="welcome" class="hidden"></div>
+        </div>
+      </main>
+      <aside id="memory" class="hidden"></aside>
+    </div>
+    <footer id="statusbar"></footer>
+    <script src="app.js"></script>
+  </body>
+</html>

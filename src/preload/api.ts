@@ -1,0 +1,118 @@
+/**
+ * The typed surface the renderer sees as `window.baton`. Types only: the preload and the
+ * main process import these, the renderer imports them through esbuild (erased at build).
+ */
+import type { Project } from '../core/projects';
+import type { MemoryEntry } from '../core/memory';
+import type { Settings, SavedTab } from '../core/settings';
+import type { AgentUsage } from '../core/usage';
+import type { LimitMatch } from '../core/detect';
+import type { AgentKind, SessionInfo, TabKind } from '../core/types';
+
+export type { Project, MemoryEntry, Settings, SavedTab, AgentUsage, LimitMatch, AgentKind, SessionInfo, TabKind };
+
+export interface SpawnRequest {
+  kind: TabKind;
+  cwd: string;
+  resumeId?: string;
+  prompt?: string;
+  cols: number;
+  rows: number;
+}
+
+export interface SpawnResult {
+  tabId: number;
+  kind: TabKind;
+  cwd: string;
+  sessionId?: string;
+  /** Command line as the user would type it. */
+  command: string;
+  found: boolean;
+}
+
+export interface UsagePayload {
+  claude: AgentUsage;
+  codex: AgentUsage;
+  /** shouldOfferHandoff per agent. */
+  offer: { claude: boolean; codex: boolean };
+  at: number;
+}
+
+export interface MemoryView {
+  project?: string;
+  projectEntries: MemoryEntry[];
+  globalEntries: MemoryEntry[];
+  linked: boolean;
+  projectFile?: string;
+  globalFile: string;
+}
+
+export interface HandoffResult {
+  to: AgentKind;
+  from: AgentKind;
+  cwd: string;
+  prompt: string;
+  relPath: string;
+  file: string;
+  sessionId?: string;
+}
+
+export interface InitialState {
+  platform: string;
+  home: string;
+  settings: Settings;
+  restore: SavedTab[];
+  smoke: boolean;
+  /** Smoke-test scenes to stage (comma separated), from BATON_SMOKE_SCENE. */
+  smokeScene: string;
+  version: string;
+}
+
+export interface SessionQueryArgs {
+  project?: string;
+  agent?: AgentKind;
+  limit?: number;
+  search?: string;
+}
+
+export interface BatonApi {
+  init(): Promise<InitialState>;
+  listProjects(): Promise<Project[]>;
+  listSessions(q: SessionQueryArgs): Promise<SessionInfo[]>;
+  pinProject(path: string): Promise<void>;
+  unpinProject(path: string): Promise<void>;
+  hideProject(path: string): Promise<void>;
+  openFolder(): Promise<string | null>;
+
+  spawn(req: SpawnRequest): Promise<SpawnResult>;
+  restart(tabId: number, cols: number, rows: number): Promise<SpawnResult | null>;
+  write(tabId: number, data: string): void;
+  resize(tabId: number, cols: number, rows: number): void;
+  kill(tabId: number): Promise<void>;
+  tabSession(tabId: number): Promise<string | undefined>;
+
+  handoff(tabId: number, reason?: string): Promise<HandoffResult>;
+  usage(): Promise<UsagePayload>;
+
+  memory(project?: string): Promise<MemoryView>;
+  memoryAdd(scope: 'project' | 'global', text: string, project?: string): Promise<void>;
+  memoryRemove(scope: 'project' | 'global', id: string, project?: string): Promise<void>;
+  memoryLink(project: string): Promise<void>;
+  memoryUnlink(project: string): Promise<void>;
+
+  getSettings(): Promise<Settings>;
+  saveSettings(patch: Partial<Settings>): Promise<Settings>;
+  openSettingsFile(): Promise<void>;
+  openPath(p: string): Promise<void>;
+
+  saveTabs(tabs: SavedTab[]): void;
+  clipboardRead(): Promise<string>;
+  clipboardWrite(text: string): Promise<void>;
+  reload(): void;
+
+  onData(cb: (tabId: number, data: string) => void): () => void;
+  onExit(cb: (tabId: number, code: number) => void): () => void;
+  onLimit(cb: (tabId: number, match: LimitMatch) => void): () => void;
+  onUsage(cb: (u: UsagePayload) => void): () => void;
+  onSession(cb: (tabId: number, sessionId: string) => void): () => void;
+}

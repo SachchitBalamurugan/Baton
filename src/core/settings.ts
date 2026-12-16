@@ -1,0 +1,92 @@
+import path from 'node:path';
+import { batonDir } from './paths';
+import { readJson, writeJson } from './util';
+
+export type HandoffMode = 'off' | 'ask' | 'auto';
+
+export interface Settings {
+  /** Shell for plain tabs. Empty = pwsh, then Windows PowerShell, then cmd (or $SHELL elsewhere). */
+  shell: string;
+  /** What to do when the agent in a tab runs out of usage. */
+  handoffMode: HandoffMode;
+  /** Offer a handoff once Codex reports this much of its 5-hour window used. */
+  codexHandoffPercent: number;
+  /** Offer a handoff once the Claude estimate reaches this percent (needs a budget, see below). */
+  claudeHandoffPercent: number;
+  /**
+   * Tokens you can use in one Claude 5-hour window. Leave 0 and Baton learns it the
+   * first time Claude Code tells you that you hit the limit.
+   */
+  claudeTokenBudget: number;
+  /** Extra CLI flags, e.g. ["--dangerously-skip-permissions"] or ["--model","opus"]. */
+  claudeArgs: string[];
+  codexArgs: string[];
+  /** Commands used to start each agent (change if they are not on PATH). */
+  claudeCommand: string;
+  codexCommand: string;
+  fontFamily: string;
+  fontSize: number;
+  /** Folders whose sub-folders show up as projects even before you run an agent in them. */
+  projectRoots: string[];
+  /** Reopen last time's tabs (resuming their agent sessions) when Baton starts. */
+  restoreTabs: boolean;
+}
+
+export const DEFAULT_SETTINGS: Settings = {
+  shell: '',
+  handoffMode: 'ask',
+  codexHandoffPercent: 95,
+  claudeHandoffPercent: 95,
+  claudeTokenBudget: 0,
+  claudeArgs: [],
+  codexArgs: [],
+  claudeCommand: 'claude',
+  codexCommand: 'codex',
+  fontFamily: "'Cascadia Code', 'Cascadia Mono', Consolas, 'JetBrains Mono', monospace",
+  fontSize: 14,
+  projectRoots: [],
+  restoreTabs: true,
+};
+
+export function settingsFile(): string {
+  return path.join(batonDir(), 'settings.json');
+}
+
+export function loadSettings(): Settings {
+  return { ...DEFAULT_SETTINGS, ...readJson<Partial<Settings>>(settingsFile(), {}) };
+}
+
+export function saveSettings(patch: Partial<Settings>): Settings {
+  const next = { ...loadSettings(), ...patch };
+  writeJson(settingsFile(), next);
+  return next;
+}
+
+/** Small mutable state Baton learns over time (separate from settings the user edits). */
+export interface State {
+  /** Claude tokens used in the 5h window at the moment a limit hit was seen (for calibration). */
+  claudeLimitSamples: { at: number; tokens: number }[];
+  /** Tabs open at last exit, for restore. */
+  tabs: SavedTab[];
+}
+
+export interface SavedTab {
+  kind: 'claude' | 'codex' | 'shell';
+  cwd: string;
+  sessionId?: string;
+  title?: string;
+}
+
+export function stateFile(): string {
+  return path.join(batonDir(), 'state.json');
+}
+
+export function loadState(): State {
+  return { claudeLimitSamples: [], tabs: [], ...readJson<Partial<State>>(stateFile(), {}) };
+}
+
+export function saveState(patch: Partial<State>): State {
+  const next = { ...loadState(), ...patch };
+  writeJson(stateFile(), next);
+  return next;
+}

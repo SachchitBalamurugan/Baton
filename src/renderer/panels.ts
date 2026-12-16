@@ -1,0 +1,392 @@
+import type { MemoryEntry, Project, SessionInfo, Settings } from '../preload/api';
+import { modal, toast } from './ui';
+import { AGENT_BADGE, api, baseName, clear, fmtAgo, fuzzyScore, h, shortPath } from './util';
+
+export interface Action {
+  id: string;
+  label: string;
+  keys: string;
+  run: () => void;
+}
+
+export interface Ctx {
+  currentProject(): string;
+  settings(): Settings;
+  applySettings(s: Settings): void;
+  actions(): Action[];
+  projects(): Project[];
+  openProject(p: string): void;
+  resumeSession(s: SessionInfo): void;
+  focusTerminal(): void;
+  memoryEl: HTMLElement;
+  onLayout(): void;
+}
+
+// ---------------------------------------------------------------- memory drawer
+
+let memOpen = false;
+export function memoryOpen() {
+  return memOpen;
+}
+
+export function toggleMemory(ctx: Ctx, force?: boolean) {
+  memOpen = force ?? !memOpen;
+  ctx.memoryEl.classList.toggle('hidden', !memOpen);
+  document.body.classList.toggle('memory-open', memOpen);
+  if (memOpen) renderMemory(ctx, true);
+  else ctx.focusTerminal();
+  requestAnimationFrame(() => ctx.onLayout());
+}
+
+function entryTime(e: MemoryEntry): string {
+  const t = e.ts ? Date.parse(e.ts) : NaN;
+  return Number.isFinite(t) ? fmtAgo(t) : '';
+}
+
+export async function renderMemory(ctx: Ctx, focusInput = false) {
+  const project = ctx.currentProject();
+  let view;
+  try {
+    view = await api().memory(project);
+  } catch (e) {
+    clear(ctx.memoryEl);
+    ctx.memoryEl.append(h('div.sb-empty', null, `Couldn't read memory: ${(e as Error).message}`));
+    return;
+  }
+  const root = ctx.memoryEl;
+  clear(root);
+
+  const list = (scope: 'project' | 'global', entries: MemoryEntry[]) => {
+    const box = h('div.mem-list');
+    if (!entries.length) box.append(h('div.sb-empty', null, scope === 'project' ? 'Nothing saved for this project yet.' : 'No global notes yet.'));
+    for (const e of entries) {
+      box.append(
+        h('div.mem-entry', null,
+          h('div.mem-text', null, e.text),
+          h('div.mem-meta', null,
+            [e.by, entryTime(e), e.tags.length ? e.tags.map((t) => `#${t}`).join(' ') : ''].filter(Boolean).join(' · '),
+            h('button.icon-btn.mem-del', {
+              title: 'Delete',
+              onclick: async () => {
+                await api().memoryRemove(scope, e.id, scope === 'project' ? view!.project : undefined);
+                renderMemory(ctx);
+              },
+            }, '×'),
+          ),
+        ),
+      );
+    }
+    return box;
+  };
+
+  const input = h('textarea.mem-input', { placeholder: 'Add a note both agents should know (Enter to save, Shift+Enter for a new line)', rows: 2 });
+  const scopeSel = h('select.mem-scope', null,
+    h('option', { value: 'project', disabled: !view.project }, 'Project'),
+    h('option', { value: 'global' }, 'Global'),
+  );
+  scopeSel.value = view.project ? 'project' : 'global';
+  const add = async () => {
+    const text = input.value.trim();
+    if (!text) return;
+    const scope = scopeSel.value === 'global' ? 'global' : 'project';
+    try {
+      await api().memoryAdd(scope, text, scope === 'project' ? view!.project : undefined);
+      input.value = '';
+      renderMemory(ctx, true);
+    } catch (e) {
+      toast(`Couldn't save: ${(e as Error).message}`, { tone: 'error' });
+    }
+  };
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      add();
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      toggleMemory(ctx, false);
+    }
+  });
+
+  const link = view.project
+    ? h('div.mem-link', null,
+        h('div.mem-link-row', null,
+          h('span.link-state', { class: view.linked ? 'on' : 'off' }, view.linked ? 'Linked' : 'Not linked'),
+          view.linked
+            ? h('button.btn.btn-small', {
+                onclick: async () => {
+                  await api().memoryUnlink(view!.project!);
+                  toast('Removed the Baton block from CLAUDE.md and AGENTS.md.', { ms: 3000 });
+                  renderMemory(ctx);
+                },
+              }, 'Unlink')
+            : h('button.btn.btn-small.btn-primary', {
+                onclick: async () => {
+                  try {
+                    await api().memoryLink(view!.project!);
+                    toast('Linked. Both agents will load this memory.', { tone: 'ok', ms: 3000 });
+                  } catch (e) {
+                    toast(`Couldn't link: ${(e as Error).message}`, { tone: 'error' });
+                  }
+                  renderMemory(ctx);
+                },
+              }, 'Link to CLAUDE.md + AGENTS.md'),
+        ),
+        h('p.muted.small', null, 'Adds a short block so both agents load this memory automatically.'),
+      )
+    : null;
+
+  root.append(
+    h('div.drawer-head', null,
+      h('h3', null, 'Shared memory'),
+      h('button.icon-btn', { title: 'Close (Ctrl+Shift+M)', onclick: () => toggleMemory(ctx, false) }, '×'),
+    ),
+    h('div.drawer-body', null,
+      h('div.mem-section', null,
+        h('div.mem-section-head', null,
+          h('span', null, 'Project'),
+          h('span.muted.small', { title: view.project || '' }, view.project ? baseName(view.project) : 'no project'),
+          view.projectFile ? h('button.link-btn', { onclick: () => api().openPath(view!.projectFile!).catch(() => toast('No memory file yet.')) }, 'Open file') : null,
+        ),
+        link,
+        list('project', view.projectEntries),
+      ),
+      h('div.mem-section', null,
+        h('div.mem-section-head', null,
+          h('span', null, 'Global'),
+          h('span.muted.small', null, 'every project'),
+          h('button.link-btn', { onclick: () => api().openPath(view!.globalFile).catch(() => toast('No global memory file yet.')) }, 'Open file'),
+        ),
+        list('global', view.globalEntries),
+      ),
+    ),
+    h('div.drawer-foot', null, input, h('div.row-end', null, scopeSel, h('button.btn.btn-primary.btn-small', { onclick: add }, 'Add'))),
+  );
+  if (focusInput) input.focus();
+}
+
+// ---------------------------------------------------------------- settings
+
+export async function openSettings(ctx: Ctx) {
+  const s = await api().getSettings();
+  const field = (label: string, control: HTMLElement, help?: string) =>
+    h('label.field', null, h('span.field-label', null, label), control, help ? h('span.field-help', null, help) : null);
+  const text = (v: string, ph = '') => h('input.input', { value: v, placeholder: ph, spellcheck: false });
+  const num = (v: number, min: number, max: number) => h('input.input.num', { type: 'number', value: String(v), min: String(min), max: String(max) });
+
+  const mode = h('select.input', null, ...(['off', 'ask', 'auto'] as const).map((m) => h('option', { value: m }, m === 'off' ? 'Off' : m === 'ask' ? 'Ask me' : 'Automatic')));
+  mode.value = s.handoffMode;
+  const claudePct = num(s.claudeHandoffPercent, 1, 100);
+  const codexPct = num(s.codexHandoffPercent, 1, 100);
+  const budget = num(s.claudeTokenBudget, 0, 1e12);
+  const claudeCmd = text(s.claudeCommand, 'claude');
+  const codexCmd = text(s.codexCommand, 'codex');
+  const claudeArgs = text(s.claudeArgs.join(' '), 'e.g. --model opus');
+  const codexArgs = text(s.codexArgs.join(' '), 'e.g. --model gpt-5-codex');
+  const shell = text(s.shell, 'default');
+  const fontFamily = text(s.fontFamily);
+  const fontSize = num(s.fontSize, 8, 40);
+  const restore = h('input', { type: 'checkbox', checked: s.restoreTabs });
+  const roots = h('textarea.input', { rows: 3, spellcheck: false, placeholder: 'One folder per line' });
+  roots.value = s.projectRoots.join('\n');
+
+  const splitArgs = (v: string) => v.match(/"[^"]*"|'[^']*'|\S+/g)?.map((a) => a.replace(/^(["'])(.*)\1$/, '$2')) || [];
+
+  const save = async () => {
+    const patch: Partial<Settings> = {
+      handoffMode: mode.value as Settings['handoffMode'],
+      claudeHandoffPercent: Number(claudePct.value) || s.claudeHandoffPercent,
+      codexHandoffPercent: Number(codexPct.value) || s.codexHandoffPercent,
+      claudeTokenBudget: Math.max(0, Number(budget.value) || 0),
+      claudeCommand: claudeCmd.value.trim() || 'claude',
+      codexCommand: codexCmd.value.trim() || 'codex',
+      claudeArgs: splitArgs(claudeArgs.value),
+      codexArgs: splitArgs(codexArgs.value),
+      shell: shell.value.trim(),
+      fontFamily: fontFamily.value.trim() || s.fontFamily,
+      fontSize: Number(fontSize.value) || s.fontSize,
+      restoreTabs: restore.checked,
+      projectRoots: roots.value.split(/\r?\n/).map((x) => x.trim()).filter(Boolean),
+    };
+    try {
+      const next = await api().saveSettings(patch);
+      ctx.applySettings(next);
+      m.close();
+      toast('Settings saved.', { tone: 'ok', ms: 2000 });
+    } catch (e) {
+      toast(`Couldn't save settings: ${(e as Error).message}`, { tone: 'error' });
+    }
+  };
+
+  const form = h('form.settings', { onsubmit: (e: Event) => (e.preventDefault(), save()) },
+    h('div.modal-head', null, h('h3', null, 'Settings'), h('button.link-btn', { type: 'button', onclick: () => api().openSettingsFile() }, 'Open settings.json')),
+    h('div.settings-grid', null,
+      h('div.group', null,
+        h('h4', null, 'Handoff'),
+        field('When an agent runs out of usage', mode, 'Ask shows a banner. Automatic opens the other agent with a handoff brief.'),
+        h('div.two', null, field('Claude threshold %', claudePct), field('Codex threshold %', codexPct)),
+        field('Claude token budget (5h window)', budget, '0 = learn it the first time Claude hits its limit.'),
+      ),
+      h('div.group', null,
+        h('h4', null, 'Agents'),
+        h('div.two', null, field('Claude command', claudeCmd), field('Codex command', codexCmd)),
+        field('Claude extra args', claudeArgs),
+        field('Codex extra args', codexArgs),
+        field('Shell for plain tabs', shell, 'Empty = pwsh, then PowerShell, then cmd ($SHELL elsewhere).'),
+      ),
+      h('div.group', null,
+        h('h4', null, 'Terminal'),
+        field('Font family', fontFamily),
+        field('Font size', fontSize),
+        h('label.check', null, restore, h('span', null, 'Reopen tabs (and resume their sessions) on start')),
+      ),
+      h('div.group', null,
+        h('h4', null, 'Projects'),
+        field('Project roots', roots, 'Sub-folders of these show up as projects.'),
+      ),
+    ),
+    h('div.row-end', null, h('button.btn', { type: 'button', onclick: () => m.close() }, 'Cancel'), h('button.btn.btn-primary', { type: 'submit' }, 'Save')),
+  );
+  const m = modal(form, { cls: 'modal-wide', onClose: () => ctx.focusTerminal() });
+  (mode as HTMLElement).focus();
+}
+
+// ---------------------------------------------------------------- palette
+
+interface Item {
+  label: string;
+  detail?: string;
+  badge?: string;
+  badgeCls?: string;
+  keys?: string;
+  group: 'Action' | 'Project' | 'Session';
+  run: () => void;
+}
+
+let sessionsCache: { at: number; list: SessionInfo[] } | null = null;
+
+export async function openPalette(ctx: Ctx, prefix: '' | '>') {
+  const input = h('input.palette-input', { spellcheck: false, placeholder: prefix ? 'Type a command' : 'Go to a project, session or command (> for commands only)' });
+  input.value = prefix;
+  const listEl = h('div.palette-list');
+  const box = h('div.palette', null, input, listEl);
+  const m = modal(box, { cls: 'modal-palette', top: true, onClose: () => ctx.focusTerminal() });
+
+  const actionItems: Item[] = ctx.actions().map((a) => ({ label: a.label, keys: a.keys, group: 'Action', run: a.run }));
+  const projectItems = (): Item[] =>
+    ctx.projects().map((p) => ({
+      label: p.name,
+      detail: shortPath(p.path),
+      group: 'Project',
+      badge: p.pinned ? 'PIN' : undefined,
+      run: () => ctx.openProject(p.path),
+    }));
+  let sessions: SessionInfo[] = sessionsCache && Date.now() - sessionsCache.at < 15000 ? sessionsCache.list : [];
+  const sessionItems = (): Item[] =>
+    sessions.map((s) => ({
+      label: s.title || '(untitled)',
+      detail: `${baseName(s.cwd)} · ${fmtAgo(s.updatedAt)}${s.gitBranch ? ` · ${s.gitBranch}` : ''}`,
+      badge: AGENT_BADGE[s.agent],
+      badgeCls: `kind-${s.agent}`,
+      group: 'Session',
+      run: () => ctx.resumeSession(s),
+    }));
+
+  let shown: Item[] = [];
+  let sel = 0;
+
+  const render = () => {
+    const raw = input.value;
+    const cmdOnly = raw.startsWith('>');
+    const q = (cmdOnly ? raw.slice(1) : raw).trim();
+    const pool = cmdOnly ? actionItems : [...actionItems, ...projectItems(), ...sessionItems()];
+    if (!q) {
+      shown = cmdOnly ? pool : [...projectItems().slice(0, 6), ...sessionItems().slice(0, 8), ...actionItems];
+    } else {
+      const weight = { Action: 20, Project: 10, Session: 0 };
+      shown = pool
+        .map((it) => ({ it, sc: Math.max(fuzzyScore(q, it.label), fuzzyScore(q, `${it.label} ${it.detail || ''}`) - 30) }))
+        .filter((x) => x.sc >= 0)
+        .sort((a, b) => b.sc + weight[b.it.group] - (a.sc + weight[a.it.group]))
+        .slice(0, 60)
+        .map((x) => x.it);
+    }
+    sel = Math.min(sel, Math.max(0, shown.length - 1));
+    clear(listEl);
+    if (!shown.length) listEl.append(h('div.palette-empty', null, 'No matches'));
+    let lastGroup = '';
+    shown.forEach((it, i) => {
+      if (!q && it.group !== lastGroup) {
+        listEl.append(h('div.palette-group', null, it.group === 'Action' ? 'Commands' : `${it.group === 'Project' ? 'Projects' : 'Recent sessions'}`));
+        lastGroup = it.group;
+      }
+      const row = h(
+        'div.palette-row',
+        {
+          class: i === sel ? 'sel' : '',
+          onmousemove: () => {
+            if (sel !== i) {
+              sel = i;
+              highlight();
+            }
+          },
+          onclick: () => choose(i),
+        },
+        it.badge ? h('span.badge', { class: it.badgeCls || 'kind-neutral' }, it.badge) : h('span.badge.kind-neutral', null, it.group === 'Action' ? '>' : 'DIR'),
+        h('span.palette-label', null, it.label),
+        it.detail ? h('span.palette-detail', null, it.detail) : null,
+        it.keys ? h('kbd', null, it.keys) : null,
+      );
+      row.dataset.i = String(i);
+      listEl.append(row);
+    });
+  };
+  const highlight = () => {
+    listEl.querySelectorAll('.palette-row').forEach((r) => r.classList.toggle('sel', Number((r as HTMLElement).dataset.i) === sel));
+    (listEl.querySelector('.palette-row.sel') as HTMLElement | null)?.scrollIntoView({ block: 'nearest' });
+  };
+  const choose = (i: number) => {
+    const it = shown[i];
+    if (!it) return;
+    m.close();
+    setTimeout(() => it.run(), 0);
+  };
+  input.addEventListener('input', () => {
+    sel = 0;
+    render();
+  });
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowDown' || (e.ctrlKey && e.key === 'n')) {
+      e.preventDefault();
+      sel = Math.min(shown.length - 1, sel + 1);
+      highlight();
+    } else if (e.key === 'ArrowUp' || (e.ctrlKey && e.key === 'p')) {
+      e.preventDefault();
+      sel = Math.max(0, sel - 1);
+      highlight();
+    } else if (e.key === 'PageDown') {
+      e.preventDefault();
+      sel = Math.min(shown.length - 1, sel + 8);
+      highlight();
+    } else if (e.key === 'PageUp') {
+      e.preventDefault();
+      sel = Math.max(0, sel - 8);
+      highlight();
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      choose(sel);
+    }
+  });
+  render();
+  input.focus();
+  input.setSelectionRange(input.value.length, input.value.length);
+  if (!sessions.length) {
+    try {
+      sessions = await api().listSessions({ limit: 300 });
+      sessionsCache = { at: Date.now(), list: sessions };
+      if (document.contains(input)) render();
+    } catch {
+      /* palette still works without sessions */
+    }
+  }
+}
+
