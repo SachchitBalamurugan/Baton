@@ -1,4 +1,4 @@
-import type { MemoryEntry, Project, SessionInfo, Settings } from '../preload/api';
+import type { MemoryEntry, MemoryStatus, Project, SessionInfo, Settings } from '../preload/api';
 import { modal, toast } from './ui';
 import { AGENT_BADGE, api, baseName, clear, fmtAgo, fuzzyScore, h, shortPath } from './util';
 
@@ -20,6 +20,11 @@ export interface Ctx {
   focusTerminal(): void;
   memoryEl: HTMLElement;
   onLayout(): void;
+  /** Project the memory drawer and status bar talk about ('' = none). */
+  memoryProject(): string;
+  memoryStatus(): MemoryStatus | null;
+  connectMemory(project: string): Promise<void>;
+  refreshMemory(): void;
 }
 
 // ---------------------------------------------------------------- memory drawer
@@ -44,7 +49,7 @@ function entryTime(e: MemoryEntry): string {
 }
 
 export async function renderMemory(ctx: Ctx, focusInput = false) {
-  const project = ctx.currentProject();
+  const project = ctx.memoryProject() || ctx.currentProject();
   let view;
   try {
     view = await api().memory(project);
@@ -107,33 +112,7 @@ export async function renderMemory(ctx: Ctx, focusInput = false) {
     }
   });
 
-  const link = view.project
-    ? h('div.mem-link', null,
-        h('div.mem-link-row', null,
-          h('span.link-state', { class: view.linked ? 'on' : 'off' }, view.linked ? 'Linked' : 'Not linked'),
-          view.linked
-            ? h('button.btn.btn-small', {
-                onclick: async () => {
-                  await api().memoryUnlink(view!.project!);
-                  toast('Removed the Baton block from CLAUDE.md and AGENTS.md.', { ms: 3000 });
-                  renderMemory(ctx);
-                },
-              }, 'Unlink')
-            : h('button.btn.btn-small.btn-primary', {
-                onclick: async () => {
-                  try {
-                    await api().memoryLink(view!.project!);
-                    toast('Linked. Both agents will load this memory.', { tone: 'ok', ms: 3000 });
-                  } catch (e) {
-                    toast(`Couldn't link: ${(e as Error).message}`, { tone: 'error' });
-                  }
-                  renderMemory(ctx);
-                },
-              }, 'Link to CLAUDE.md + AGENTS.md'),
-        ),
-        h('p.muted.small', null, 'Adds a short block so both agents load this memory automatically.'),
-      )
-    : null;
+  const link = view.project ? connectionCard(ctx, view.project, view.linked) : null;
 
   root.append(
     h('div.drawer-head', null,
@@ -162,6 +141,71 @@ export async function renderMemory(ctx: Ctx, focusInput = false) {
     h('div.drawer-foot', null, input, h('div.row-end', null, scopeSel, h('button.btn.btn-primary.btn-small', { onclick: add }, 'Add'))),
   );
   if (focusInput) input.focus();
+}
+
+/** The "is memory hooked up?" card at the top of the drawer: one line per piece, one button. */
+function connectionCard(ctx: Ctx, project: string, linked: boolean): HTMLElement {
+  const st = ctx.memoryStatus();
+  type Row = { ok: boolean; label: string; note: string; skip?: boolean };
+  const agentRow = (name: string, a?: { installed: boolean; connected: boolean }): Row => {
+    if (!a) return { ok: false, label: name, note: 'checking…' };
+    if (!a.installed) return { ok: false, label: name, note: 'not installed', skip: true };
+    return a.connected ? { ok: true, label: name, note: 'reads and writes memory' } : { ok: false, label: name, note: 'not set up yet' };
+  };
+  const rows: Row[] = [
+    agentRow('Claude Code', st?.agents.claude),
+    agentRow('Codex', st?.agents.codex),
+    linked
+      ? { ok: true, label: baseName(project), note: 'linked in CLAUDE.md and AGENTS.md' }
+      : { ok: false, label: baseName(project), note: 'not linked yet' },
+  ];
+  const ready = rows.every((r) => r.ok || r.skip) && rows.some((r) => r.ok && r.label !== baseName(project));
+  const card = h('div.mem-conn', { class: ready ? 'on' : 'off' });
+  card.append(
+    h('div.mem-conn-head', null,
+      h('span.mem-dot'),
+      h('span.mem-conn-title', null, ready ? 'Connected' : 'Not connected yet'),
+      h('span.muted.small', null, ready ? 'Both agents share this memory.' : 'One click sets up everything below.'),
+    ),
+  );
+  const list = h('div.mem-conn-rows');
+  for (const r of rows) {
+    list.append(
+      h('div.mem-conn-row', { class: r.ok ? 'ok' : r.skip ? 'skip' : 'todo' },
+        h('span.mem-conn-mark', null, r.ok ? '✓' : r.skip ? '–' : '○'),
+        h('span.mem-conn-label', null, r.label),
+        h('span.muted.small', null, r.note),
+      ),
+    );
+  }
+  card.append(list);
+  const actions = h('div.mem-conn-actions');
+  if (!ready) {
+    const btn = h('button.btn.btn-primary.btn-small', {
+      onclick: async () => {
+        btn.disabled = true;
+        btn.textContent = 'Connecting…';
+        await ctx.connectMemory(project);
+        renderMemory(ctx);
+      },
+    }, 'Connect memory');
+    actions.append(btn);
+  }
+  if (linked) {
+    actions.append(
+      h('button.link-btn', {
+        title: 'Removes the Baton block from CLAUDE.md and AGENTS.md in this project',
+        onclick: async () => {
+          await api().memoryUnlink(project);
+          toast('Disconnected. The Baton block is gone from CLAUDE.md and AGENTS.md.', { ms: 3500 });
+          ctx.refreshMemory();
+          renderMemory(ctx);
+        },
+      }, 'Disconnect this project'),
+    );
+  }
+  card.append(actions);
+  return card;
 }
 
 // ---------------------------------------------------------------- settings
@@ -219,6 +263,7 @@ export async function openSettings(ctx: Ctx) {
   ]);
   const dim = num(s.dimUnfocused ?? 70, 30, 100);
   const memMarks = h('input', { type: 'checkbox', checked: s.memoryMarkers !== false });
+  const memAuto = h('input', { type: 'checkbox', checked: s.memoryAutoLink !== false });
 
   const splitArgs = (v: string) => v.match(/"[^"]*"|'[^']*'|\S+/g)?.map((a) => a.replace(/^(["'])(.*)\1$/, '$2')) || [];
 
@@ -247,6 +292,7 @@ export async function openSettings(ctx: Ctx) {
       accent: accent.value as Settings['accent'],
       dimUnfocused: Math.min(100, Math.max(30, Number(dim.value) || 70)),
       memoryMarkers: memMarks.checked,
+      memoryAutoLink: memAuto.checked,
     };
     try {
       const next = await api().saveSettings(patch);
@@ -290,6 +336,7 @@ export async function openSettings(ctx: Ctx) {
         field('Pane title bars', heads, 'Shows what runs in each pane, with buttons to swap, zoom and close.'),
         h('div.two', null, field('Accent color', accent), field('Unfocused pane brightness %', dim)),
         h('label.check', null, memMarks, h('span', null, 'Mark panes that share the same project memory')),
+        h('label.check', null, memAuto, h('span', null, 'Connect memory on its own when I start Claude Code or Codex in a project')),
       ),
       h('div.group', null,
         h('h4', null, 'Projects'),

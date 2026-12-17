@@ -51,6 +51,8 @@ export interface Settings {
   dimUnfocused: number;
   /** Mark panes that share a project's Baton memory with a matching color. */
   memoryMarkers: boolean;
+  /** Link a project's shared memory on its own the first time Claude Code or Codex starts there. */
+  memoryAutoLink: boolean;
   /** Accent color for focus rings, buttons and highlights. */
   accent: Accent;
 }
@@ -81,6 +83,7 @@ export const DEFAULT_SETTINGS: Settings = {
   paneHeaders: 'auto',
   dimUnfocused: 70,
   memoryMarkers: true,
+  memoryAutoLink: true,
   accent: 'purple',
 };
 

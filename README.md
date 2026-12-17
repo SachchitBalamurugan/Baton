@@ -33,8 +33,8 @@ Open any project, resume any Claude Code or Codex session in one click, split th
 ![One tab split into three panes](screenshots/split-panes.png)
 *Split panes: put Claude Code and Codex side by side in one tab (Ctrl+Shift+A opens the other agent beside the one you're in).*
 
-![Four terminals in one tab: Claude Code and Codex on the same project marked shared memory, a Claude session on another project, and a shell](screenshots/four-panes.png)
-*Layouts: up to four terminals in one tab, each from any project or session. The two panes on checkout-service are marked shared memory because both agents read that project's Baton memory.*
+![Four terminals in one tab: Claude Code and Codex on checkout-service marked shared with each other, a Claude session on another project with memory on, and a shell](screenshots/four-panes.png)
+*Layouts: up to four terminals in one tab, each from any project or session. Claude Code and Codex on checkout-service say "shared with" each other because both are connected to that project's memory.*
 
 ![Agents view listing running sub-agents, with Claude Code and Codex side by side and a sub-agent count on each title bar](screenshots/sub-agents.png)
 *Sub-agents: the Agents view shows what each sub-agent is doing, and every pane's title bar counts the ones still running.*
@@ -55,12 +55,12 @@ These are from Baton's test mode with made-up projects.
 - **Projects and sessions.** The sidebar lists every folder Claude Code or Codex has worked in, with each session's first prompt, git branch and age. Click a session to resume it in a tab (`claude --resume <id>` or `codex resume <id>`), or start a new Claude, Codex or shell tab in that folder. Pin folders that no agent has touched yet.
 - **Split panes.** Run Claude Code and Codex side by side in one tab, Ghostty style. Ctrl+Shift+D splits right and Ctrl+Shift+E splits down, each opening a shell in the same folder. Ctrl+Shift+A opens the other agent beside the one you're in: Codex next to Claude, Claude next to Codex, or Claude next to a shell. Drag a divider to resize (double-click it, or run Make panes equal size from Ctrl+Shift+P, to even them out), move between panes with Ctrl+Alt+Arrow, and zoom one pane to fill the tab with Ctrl+Shift+Enter. The pane you're typing in is bright and the others dim. The tab shows the focused pane's name and status, plus a small count of its panes, and splits come back with each pane resuming its own session.
 - **Layouts, up to 4 terminals in one view.** Click the layout button in the tab bar (or Ctrl+Shift+L) and pick one pane, two side by side, two stacked, one big with two on the right, three columns or a 2x2 grid. New slots take your other open tabs first, then a new shell. Each pane gets a title bar with what runs there: click ⇄ to put any Claude Code, Codex or shell session in that slot (a new one, an open tab, or a past session from that project), ⤢ to zoom, × to close. Drag a title bar, or a tab from the tab bar, onto another pane: drop in the middle to swap, or on an edge to put it beside. Nothing is closed when you rearrange; a pane you replace moves to its own tab.
-- **Shared memory marker.** Panes whose agents read the same project's Baton memory get a colored top edge and a shared memory label, one color per project, so you can see which ones share context.
+- **Shared memory you can see.** Each agent pane says whether its memory is connected: "shared with Codex" (or Claude Code) when two agents on one project really share it, "memory on" when only one is open, and "+ Connect memory" when it isn't set up. Shared panes also get a colored outline, one color per project. Nothing lights up unless it's actually connected.
 - **Make it yours.** Settings, Layout and look: when to show pane title bars, the accent color, how much to dim panes you aren't typing in, and whether to show the shared memory marker.
 - **Tabs that come back.** Open tabs are saved and restored when Baton starts again, and agent tabs resume their own session.
 - **Go to anything and commands.** Ctrl+Shift+O searches projects and sessions. Ctrl+Shift+P runs commands.
 - **Tab status and alerts.** Each tab shows starting, working, idle, Needs input, done, limit or exited. When Claude Code asks for permission or Codex asks for an approval, the tab turns peach and says Needs input; when a turn finishes it says done. Typing in the tab clears it. A chip in the tab bar counts the tabs that need input and jumps to the next one. Baton also shows a desktop alert and flashes the taskbar when you aren't looking at that tab (Settings, Desktop alerts: when I'm not looking, always or off).
-- **Shared memory.** One Markdown file per project (`.baton/memory.md`) and one global file (`~/.baton/memory/global.md`). Both agents can read and add to it through Baton's MCP server, and `baton memory link` adds a short block to `CLAUDE.md` and `AGENTS.md` so each agent loads it at startup.
+- **Shared memory.** One Markdown file per project (`.baton/memory.md`) and one global file (`~/.baton/memory/global.md`). Both agents can read and add to it through Baton's MCP server, and a short block in `CLAUDE.md` and `AGENTS.md` makes each agent load it at startup. Baton sets this up on its own the first time you start Claude Code or Codex in a project, or in one click (see [Connect shared memory](#connect-shared-memory)).
 - **Usage meters.** The status bar shows how much of each agent's usage window is gone. Click a meter to open the Usage view.
 - **Sidebar views.** A rail on the left switches between Projects (filter by All, Claude, Codex or Pinned, with a one-click Resume last per project), Claude and Codex (every past session of that agent across all projects, grouped by Today, Yesterday, This week and Older), and Usage (each agent's window, reset time and weekly use, tokens per day for the last 14 days, the projects and sessions that used the most this window, and the handoff settings). The agent icons are Baton's own drawings, not the official logos.
 - **Sub-agents.** The Agents view on the rail lists every open Claude Code and Codex tab with the sub-agents it started underneath: what each one is doing, whether it is running, done or failed, how long it has run, and its tool calls and tokens when the transcript records them. Click a session to jump to its tab. A badge on the rail icon counts the sub-agents still running, and each pane's title bar shows how many of its own are running (click it to open the Agents view). Baton reads this from the transcripts on disk (Claude Code's Task/Agent calls, Codex's `spawn_agent` threads) every 2 seconds while the view is open, and every 5 seconds otherwise for the badge.
@@ -75,7 +75,7 @@ Put Claude Code and Codex side by side, or four sessions from different projects
 1. **Pick a layout.** Click the grid button in the tab bar or press Ctrl+Shift+L, then pick one (or press its number): one pane, two side by side, two stacked, one big with two on the right, three columns, or a 2x2 grid. New slots take your other open tabs first, then a new shell in the same folder. Every layout is also in Ctrl+Shift+P.
 2. **Choose what runs in each slot.** Every pane has a title bar. Click ⇄ to put a new Claude Code, Codex or shell there, one of your open tabs, or a past session of that project. What was in the slot moves to its own tab.
 3. **Rearrange by dragging.** Drag a title bar, or a tab from the tab bar, onto another pane. Drop it in the middle to swap the two, or near an edge to place it on that side.
-4. **See shared context.** Panes whose agents read the same project's Baton memory get a colored top edge and a shared memory label, one color per project. Panes on different projects have none.
+4. **See shared context.** Agents on the same project whose memory is connected say "shared with" each other and get a colored outline, one color per project. A pane that isn't connected shows "+ Connect memory" instead.
 5. **Watch sub-agents.** A pane's title bar counts the sub-agents its agent has running. Click the count, or the Agents icon on the rail, to see each one's task, status, time, tools and tokens.
 
 ![Layout picker with six layouts from one pane to a 2x2 grid](screenshots/layout-picker.png)
@@ -96,9 +96,26 @@ Put Claude Code and Codex side by side, or four sessions from different projects
 
 ### Make it yours
 
-Settings (Ctrl+,) has a Layout and look section: show pane title bars only in split tabs, always or never; pick the accent color (purple, blue, pink, teal or orange); set how bright the panes you aren't typing in stay; and turn the shared memory marker on or off. Font, font size, the ghost logo and the GPU renderer are under Terminal.
+Settings (Ctrl+,) has a Layout and look section: show pane title bars only in split tabs, always or never; pick the accent color (purple, blue, pink, teal or orange); set how bright the panes you aren't typing in stay; turn the shared memory marker on or off; and choose whether memory connects on its own. Font, font size, the ghost logo and the GPU renderer are under Terminal.
 
 ![Settings with the Layout and look section](screenshots/layout-settings.png)
+
+## Connect shared memory
+
+Claude Code and Codex share one memory per project. You normally don't have to do anything:
+
+1. **It connects on its own.** The first time you start Claude Code or Codex in a project, Baton links that project (a short block in `CLAUDE.md` and `AGENTS.md`) and, if needed, adds its memory server to Claude Code and Codex. It never links your home folder or a drive root.
+2. **Or click once.** If something isn't connected, the status bar shows **+ Connect memory**, and so does each agent pane's title bar. Click it and Baton sets up whatever is missing.
+3. **See that it worked.** The status bar turns to **Memory shared**, panes say **memory on** or **shared with Codex** (or Claude Code), and the project gets a small memory badge in the sidebar.
+4. **Check the details.** Ctrl+Shift+M (or click Memory shared) opens the memory panel. Its card shows a check for Claude Code, Codex and the project, and a one-click Connect for anything missing.
+
+Agents that were already running load the memory when you restart them. To stop the automatic part, untick "Connect memory on its own" in Settings, Layout and look. "Disconnect this project" in the memory panel removes the block from `CLAUDE.md` and `AGENTS.md`. `baton memory link` and `baton setup` do the same from the command line.
+
+![Memory panel before connecting: Claude Code and Codex not set up yet, with a Connect memory button](screenshots/memory-connect.png)
+*Not connected yet: the panes and the status bar say + Connect memory, and the panel shows what's missing.*
+
+![Memory panel after connecting: checks for Claude Code, Codex and the project, panes saying shared with each other](screenshots/memory-connected.png)
+*One click later: everything is checked, and the two agents on checkout-service say they share memory.*
 
 ## First run
 

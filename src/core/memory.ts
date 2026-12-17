@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { batonDir, projectBatonDir } from './paths';
+import { batonDir, homeDir, projectBatonDir, projectKey } from './paths';
 import { readText, shortHash, writeFileAtomic } from './util';
 
 /**
@@ -229,4 +229,34 @@ function refreshAllLinkedSoon() {
     for (const p of linkedProjects) refreshAgentFiles(p);
   }, 50);
   pending.unref?.();
+}
+
+/**
+ * Folders Baton may link on its own when an agent starts there: a real folder that is not the
+ * home folder, a drive root or Baton's own data folder. Linking adds a short block to the
+ * folder's CLAUDE.md and AGENTS.md, so it should only happen in an actual project.
+ */
+export function canAutoLink(project: string, home = homeDir()): boolean {
+  if (!project) return false;
+  const p = path.resolve(project);
+  if (path.dirname(p) === p) return false; // C:\ or /
+  const same = (a: string, b: string) => projectKey(path.resolve(a)) === projectKey(path.resolve(b));
+  if (same(p, home) || same(p, path.dirname(home)) || same(p, batonDir())) return false;
+  try {
+    return fs.statSync(p).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+/** Link a project if it isn't yet. Returns true when it is linked afterwards. */
+export function ensureLinked(project: string): boolean {
+  if (isLinked(project)) {
+    noteLinked(project);
+    return true;
+  }
+  if (!canAutoLink(project)) return false;
+  linkMemory(project);
+  noteLinked(project);
+  return true;
 }

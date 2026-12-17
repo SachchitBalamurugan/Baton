@@ -7,6 +7,7 @@ import {
   addMemory,
   globalMemoryFile,
   isLinked,
+  ensureLinked,
   linkMemory,
   noteLinked,
   projectMemoryFile,
@@ -24,12 +25,12 @@ import { allUsage, otherAgent, shouldOfferHandoff, usageHistory, type UsageHisto
 import { readJson, writeJson } from '../core/util';
 import { keepClaudeFlags } from '../core/live';
 import { dismissMessage, inboxStamp, readInbox } from '../core/inbox';
-import type { HandoffResult, InitialState, SetupFinishResult, MemoryView, SessionQueryArgs, SpawnRequest, SpawnResult, UsagePayload, WorktreeCreateResult, WorktreeView } from '../preload/api';
+import type { HandoffResult, InitialState, MemoryConnectResult, MemoryStatus, SetupFinishResult, MemoryView, SessionQueryArgs, SpawnRequest, SpawnResult, UsagePayload, WorktreeCreateResult, WorktreeView } from '../preload/api';
 import { PtyManager, type TabStateInfo } from './ptys';
 import { alertText, isAlertWorthy, shouldAlert } from '../core/alerts';
 import { discover, type Discovery } from '../core/discover';
 import { listSubagents, type SessionSubagents, type SubagentRequest } from '../core/subagents';
-import { setupAgents } from '../cli/setup';
+import { memoryServerStatus, registerClaudeMemoryServerAsync, registerMemoryServer, setupAgents } from '../cli/setup';
 
 const SMOKE = process.env.BATON_SMOKE === '1';
 const KINDS = new Set<TabKind>(['claude', 'codex', 'shell']);
@@ -40,6 +41,58 @@ let lastTabs: SavedTab[] | null = null;
 let quitConfirmed = false;
 let smokeSawOutput = false;
 const consoleErrors: string[] = [];
+
+// ---------- shared memory status ----------
+
+let agentCache: { at: number; v: MemoryStatus['agents'] } | null = null;
+/** Test mode pretends both agents are installed and connects them on the first Connect press. */
+let smokeConnected = false;
+function agentStatus(fresh = false): MemoryStatus['agents'] {
+  if (SMOKE) {
+    const v = { installed: true, connected: smokeConnected || process.env.BATON_SMOKE_MCP === '1' };
+    return { claude: v, codex: v };
+  }
+  if (!fresh && agentCache && Date.now() - agentCache.at < 5000) return agentCache.v;
+  const v = memoryServerStatus();
+  agentCache = { at: Date.now(), v };
+  return v;
+}
+function memoryStatus(projects: unknown): MemoryStatus {
+  const linked: Record<string, boolean> = {};
+  for (const p of Array.isArray(projects) ? projects.slice(0, 300) : []) {
+    if (typeof p !== 'string' || p.length > 4096) continue;
+    try {
+      linked[p] = isLinked(path.resolve(p));
+    } catch {
+      linked[p] = false;
+    }
+  }
+  return { agents: agentStatus(), linked, auto: loadSettings().memoryAutoLink !== false };
+}
+const autoRegistered = new Set<string>();
+/**
+ * Before an agent starts in a project: link the project's memory into CLAUDE.md and AGENTS.md
+ * (so the agent loads it at startup) and, once per run, add Baton's memory server to that agent
+ * if it is missing. Only when auto-link is on, and only inside a real project folder.
+ */
+function autoConnectMemory(kind: 'claude' | 'codex', project: unknown, cwd: string) {
+  if (loadSettings().memoryAutoLink === false) return;
+  try {
+    const p = typeof project === 'string' && project ? path.resolve(project) : cwd;
+    const rel = path.relative(p, cwd);
+    if (rel.startsWith('..') || path.isAbsolute(rel)) return; // the agent isn't inside that project
+    ensureLinked(p);
+  } catch {
+    /* best effort: never stop the agent from starting */
+  }
+  if (SMOKE || autoRegistered.has(kind)) return;
+  autoRegistered.add(kind);
+  const st = agentStatus(true);
+  if (!st[kind].installed || st[kind].connected) return;
+  if (kind === 'codex') registerMemoryServer({ only: 'codex' });
+  else void registerClaudeMemoryServerAsync().then(() => (agentCache = null));
+  agentCache = null;
+}
 
 // ---------- validation ----------
 
@@ -455,6 +508,7 @@ function registerIpc() {
     const resumeId = req.kind === 'shell' ? undefined : sessionId(req.resumeId);
     const prompt = req.kind === 'shell' ? undefined : optStr(req.prompt, 100000);
     const args = req.kind === 'claude' && Array.isArray(req.args) ? keepClaudeFlags(req.args.filter((a): a is string => typeof a === 'string')).slice(0, 40) : undefined;
+    if (req.kind !== 'shell') autoConnectMemory(req.kind, req.project, cwd);
     const r = ptys.spawn({ kind: req.kind, cwd, resumeId, prompt, args }, int(req.cols, 2, 1000), int(req.rows, 1, 500));
     invalidate();
     return { ...r, kind: req.kind, cwd };
@@ -600,6 +654,27 @@ function registerIpc() {
   });
   handle('memory:unlink', (project: unknown) => {
     unlinkMemory(dir(project));
+  });
+  handle('memory:status', (projects: unknown): MemoryStatus => memoryStatus(projects));
+  handle('memory:connect', (project: unknown): MemoryConnectResult => {
+    const notes: string[] = [];
+    const before = agentStatus(true);
+    const missing = (['claude', 'codex'] as const).filter((k) => before[k].installed && !before[k].connected);
+    if (!SMOKE) {
+      for (const k of missing) {
+        for (const step of registerMemoryServer({ only: k })) {
+          if (!step.done) notes.push(`${step.agent === 'claude' ? 'Claude Code' : 'Codex'}: ${step.note || 'could not add the memory server'}`);
+        }
+      }
+    } else smokeConnected = true;
+    const p = optStr(project);
+    if (p) {
+      const d = dir(p);
+      linkMemory(d);
+      noteLinked(d);
+    }
+    agentCache = null;
+    return { status: memoryStatus(p ? [p] : []), notes };
   });
 
   handle('settings:get', () => loadSettings());

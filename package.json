@@ -45,7 +45,11 @@
       "THIRD_PARTY_NOTICES.md"
     ],
     "asarUnpack": [
-      "node_modules/@lydell/**"
+      "node_modules/@lydell/**",
+      "bin/**",
+      "dist/src/cli/**",
+      "dist/src/core/**",
+      "dist/src/mcp/**"
     ],
     "win": {
       "target": [

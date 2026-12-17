@@ -26,6 +26,8 @@ export interface SpawnRequest {
   prompt?: string;
   /** Claude flags to keep (from the session's last run). */
   args?: string[];
+  /** The project whose shared memory this agent reads (Baton links it first when auto-link is on). */
+  project?: string;
   cols: number;
   rows: number;
 }
@@ -55,6 +57,25 @@ export interface MemoryView {
   linked: boolean;
   projectFile?: string;
   globalFile: string;
+}
+
+export interface AgentMemoryStatus {
+  installed: boolean;
+  connected: boolean;
+}
+
+/** Whether shared memory is wired up: per agent (the memory server) and per project (the link). */
+export interface MemoryStatus {
+  agents: { claude: AgentMemoryStatus; codex: AgentMemoryStatus };
+  /** Project path (as asked) -> linked into its CLAUDE.md and AGENTS.md. */
+  linked: Record<string, boolean>;
+  auto: boolean;
+}
+
+export interface MemoryConnectResult {
+  status: MemoryStatus;
+  /** Problems worth telling the person, in plain words. */
+  notes: string[];
 }
 
 export interface HandoffResult {
@@ -152,6 +173,8 @@ export interface BatonApi {
   memoryRemove(scope: 'project' | 'global', id: string, project?: string): Promise<void>;
   memoryLink(project: string): Promise<void>;
   memoryUnlink(project: string): Promise<void>;
+  memoryStatus(projects: string[]): Promise<MemoryStatus>;
+  memoryConnect(project?: string): Promise<MemoryConnectResult>;
 
   /** First-run scan: session folders, projects, agents on PATH, folders that hold repos. Read-only. */
   setupScan(): Promise<Discovery>;

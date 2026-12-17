@@ -1,4 +1,5 @@
 import type {
+  MemoryStatus,
   AgentKind,
   InboxMessage,
   InitialState,
@@ -142,6 +143,8 @@ const S = {
   search: '',
   searchSessions: [] as SessionInfo[],
   usage: null as UsagePayload | null,
+  /** Shared memory: is each agent wired to Baton's memory server, and which projects are linked. */
+  mem: null as MemoryStatus | null,
   sidebarHidden: localStorage.getItem('sidebarHidden') === '1',
   sidebarWidth: Number(localStorage.getItem('sidebarWidth')) || 340,
 };
@@ -300,7 +303,8 @@ async function startPane(tab: Tab, o: OpenOpts, animateIntro: boolean) {
     } else view.write(logoText(view.cols, LOGO_SUBTITLE[o.kind]));
   }
   try {
-    const r = await api().spawn({ kind: o.kind, cwd: o.cwd, resumeId: o.resumeId, prompt: o.prompt, args: o.args, cols: view.cols, rows: view.rows });
+    const r = await api().spawn({ kind: o.kind, cwd: o.cwd, resumeId: o.resumeId, prompt: o.prompt, args: o.args, project: o.kind === 'shell' ? undefined : projectFor(o.cwd), cols: view.cols, rows: view.rows });
+    if (o.kind !== 'shell') setTimeout(refreshMem, 400);
     tab.id = r.tabId;
     tab.sessionId = r.sessionId || tab.sessionId;
     byId.set(r.tabId, tab);
@@ -630,7 +634,7 @@ interface PaneHead {
   icon: HTMLElement;
   title: HTMLElement;
   sid: HTMLElement;
-  mem: HTMLElement;
+  mem: HTMLButtonElement;
   subs: HTMLButtonElement;
   zoom: HTMLButtonElement;
 }
@@ -642,10 +646,78 @@ const kindName = (k: TabKind) => (k === 'shell' ? 'Shell' : AGENT_NAME[k]);
 
 /** The project whose Baton memory an agent in this pane reads: the deepest known project around it. */
 function memoryProject(t: Tab): string {
-  const cwd = tabDir(t);
+  return projectFor(tabDir(t));
+}
+function projectFor(cwd: string): string {
   let best = '';
   for (const p of S.projects) if (insideDir(cwd, p.path) && p.path.length > best.length) best = p.path;
   return best || cwd;
+}
+
+// ---------------------------------------------------------------- shared memory status
+
+/** The project the memory controls act on: the focused pane's project, else the selected one. Never the home folder. */
+function memCurrent(): string {
+  const p = S.active ? memoryProject(S.active) : S.selected || '';
+  return p && !sameDir(p, S.init.home) ? p : '';
+}
+function memLinked(project: string): boolean {
+  const l = S.mem?.linked;
+  if (!l || !project) return false;
+  if (project in l) return l[project];
+  for (const k of Object.keys(l)) if (sameDir(k, project)) return l[k];
+  return false;
+}
+/** An agent in this project reads and saves the shared memory: the project is linked and the agent has Baton's memory server. */
+function memConnected(kind: TabKind, project: string): boolean {
+  if (kind === 'shell' || !S.mem) return false;
+  return memLinked(project) && S.mem.agents[kind].connected;
+}
+/** Everything set for this project: linked, and every installed agent has the memory server. */
+function memReady(project: string): boolean {
+  if (!S.mem || !memLinked(project)) return false;
+  return (['claude', 'codex'] as const).every((k) => !S.mem!.agents[k].installed || S.mem!.agents[k].connected);
+}
+let memBusy = false;
+async function refreshMem() {
+  if (memBusy) return;
+  memBusy = true;
+  try {
+    const want = new Set<string>();
+    for (const t of S.tabs) if (t.kind !== 'shell' || t.live?.running) want.add(memoryProject(t));
+    want.add(currentProject());
+    for (const p of S.projects.slice(0, 200)) want.add(p.path);
+    const next = await api().memoryStatus([...want].filter(Boolean));
+    const changed = JSON.stringify(next) !== JSON.stringify(S.mem);
+    S.mem = next;
+    if (changed) {
+      if (S.active) updateHeads(S.active.group);
+      renderStatus();
+      renderSidebar();
+      if (memoryOpen()) renderMemory(ctx);
+    }
+  } catch {
+    /* keep the last known status */
+  } finally {
+    memBusy = false;
+  }
+}
+/** One click: give both agents Baton's memory server and link this project. */
+async function connectMemory(project: string) {
+  try {
+    const r = await api().memoryConnect(project || undefined);
+    S.mem = { ...r.status, linked: { ...(S.mem?.linked || {}), ...r.status.linked } };
+    if (S.active) updateHeads(S.active.group);
+    renderStatus();
+    renderSidebar();
+    if (memoryOpen()) renderMemory(ctx);
+    const running = S.tabs.some((t) => t.kind !== 'shell' && t.id && sameDir(memoryProject(t), project));
+    if (r.notes.length) toast(`Linked ${baseName(project)}, but: ${r.notes.join('; ')}`, { tone: 'warn', ms: 8000 });
+    else toast(`Claude Code and Codex now share memory in ${baseName(project)}.${running ? ' Agents already open pick it up when you restart them.' : ''}`, { tone: 'ok', ms: 5000 });
+    refreshMem();
+  } catch (e) {
+    toast(`Couldn't connect memory: ${(e as Error).message}`, { tone: 'error' });
+  }
 }
 
 function hasAgent(t: Tab): boolean {
@@ -667,7 +739,15 @@ function paneHead(t: Tab): PaneHead {
     icon: h('span.ph-icon'),
     title: h('span.ph-title'),
     sid: h('span.ph-sid'),
-    mem: h('span.ph-mem'),
+    mem: h('button.ph-mem', {
+      draggable: false,
+      onclick: (e: Event) => {
+        e.stopPropagation();
+        const proj = memoryProject(t);
+        if (memConnected(t.live?.running ? 'claude' : t.kind, proj)) toggleMemory(ctx, true);
+        else connectMemory(proj);
+      },
+    }),
     subs: h('button.ph-subs', { title: 'Show sub-agents', onclick: (e: Event) => (e.stopPropagation(), setView('agents')) }),
     zoom: btn('⤢', 'Zoom this pane (Ctrl+Shift+Enter)', () => {
       if (S.active !== t) activate(t);
@@ -704,20 +784,24 @@ function updateHeads(g: Group) {
   const panes = groupPanes(g);
   const mode = S.settings.paneHeaders || 'auto';
   const show = mode === 'always' || (mode === 'auto' && panes.length > 1);
+  // Only panes whose agent really reads the project's memory count as connected.
   const projects = new Map<Tab, string>();
-  const count = new Map<string, number>();
+  const connected = new Map<string, Tab[]>();
   for (const p of panes) {
     if (!hasAgent(p)) continue;
     const key = memoryProject(p);
     projects.set(p, key);
-    count.set(key, (count.get(key) || 0) + 1);
+    if (memConnected(p.live?.running ? 'claude' : p.kind, key)) connected.set(key, [...(connected.get(key) || []), p]);
   }
   for (const p of panes) {
     const box = p.view.pane;
     const proj = projects.get(p);
-    const shared = !!proj && (count.get(proj) || 0) > 1;
+    const peers = proj ? connected.get(proj) || [] : [];
+    const isOn = !!proj && peers.includes(p);
+    const shared = isOn && peers.length > 1;
     box.classList.toggle('mem-shared', shared);
-    if (shared) box.style.setProperty('--mem', memoryColor(proj!));
+    box.classList.toggle('mem-on', isOn);
+    if (isOn) box.style.setProperty('--mem', memoryColor(proj!));
     else box.style.removeProperty('--mem');
     if (!show) {
       box.classList.remove('has-head');
@@ -735,10 +819,24 @@ function updateHeads(g: Group) {
     const sid = p.live?.sessionId || p.sessionId;
     hd.sid.textContent = sid ? sid.slice(0, 8) : '';
     hd.sid.title = sid ? `Session ${sid}` : '';
-    hd.mem.hidden = !shared;
-    if (shared) {
-      hd.mem.textContent = 'shared memory';
-      hd.mem.title = `Shares Baton memory with ${count.get(proj!)! - 1} other pane${count.get(proj!)! > 2 ? 's' : ''} here (${shortPath(proj!)}/.baton/memory.md)`;
+    hd.mem.hidden = !proj || !S.mem;
+    hd.mem.classList.toggle('on', isOn);
+    hd.mem.classList.toggle('shared', shared);
+    if (proj && S.mem) {
+      const file = `${shortPath(proj)}/.baton/memory.md`;
+      if (shared) {
+        const others = peers.filter((x) => x !== p);
+        const otherKinds = [...new Set(others.map((x) => (x.live?.running ? 'claude' : x.kind) as TabKind))];
+        const names = otherKinds.length === 1 && others.length === 1 ? kindName(otherKinds[0]) : `${others.length} panes`;
+        hd.mem.replaceChildren(h('span.mem-dot'), `shared with ${names}`);
+        hd.mem.title = `Connected: this ${kindName(kind)} and ${others.map((x) => kindName((x.live?.running ? 'claude' : x.kind) as TabKind)).join(', ')} read and save the same memory (${file}). Click to open it.`;
+      } else if (isOn) {
+        hd.mem.replaceChildren(h('span.mem-dot'), 'memory on');
+        hd.mem.title = `Connected: ${kindName(kind)} reads and saves ${file}. Open Claude Code or Codex in this project and they share it. Click to open it.`;
+      } else {
+        hd.mem.replaceChildren('+ Connect memory');
+        hd.mem.title = `Let Claude Code and Codex share memory in ${baseName(proj)}: adds Baton's memory server to both and a short block to CLAUDE.md and AGENTS.md.`;
+      }
     }
     const subs = sid && hasAgent(p) ? runningSubagents(sid) : 0;
     hd.subs.hidden = !subs;
@@ -850,7 +948,7 @@ function toOwnTab(t: Tab) {
   newGroup(leaf(t.leafId, t), t);
   t.view.hide();
   if (t.head) t.head.el.hidden = true;
-  t.view.pane.classList.remove('has-head', 'mem-shared', 'unfocused');
+  t.view.pane.classList.remove('has-head', 'mem-shared', 'mem-on', 'unfocused');
 }
 
 /** Show `src` in `target`'s slot. Within one tab the two swap; otherwise `target` moves to its own tab. */
@@ -1821,6 +1919,7 @@ function renderProjects(scroll: number) {
         h('span.caret', null, expanded ? '▾' : '▸'),
         h('span.proj-name', null, p.name),
         p.pinned ? h('span.pin', { title: 'Pinned' }, '•') : null,
+        memReady(p.path) ? projMemBadge(p.path) : null,
         h('span.proj-ago', null, p.lastActive ? fmtAgo(p.lastActive) : ''),
       ),
       h('div.proj-path', { title: p.path }, shortPath(p.path)),
@@ -1983,7 +2082,7 @@ function renderStatus() {
   const right = h('div.sb-right', null,
     usageEls.claude,
     usageEls.codex,
-    h('button.status-btn', { title: 'Shared memory (Ctrl+Shift+M)', onclick: () => toggleMemory(ctx) }, 'Memory'),
+    memoryStatusButton(),
     h('button.status-btn.handoff-btn', {
       title: 'Hand this tab off to the other agent (Ctrl+Shift+H)',
       disabled: !t || t.kind === 'shell',
@@ -1993,6 +2092,33 @@ function renderStatus() {
   );
   el.status.append(left, right);
   renderUsage();
+}
+
+function projMemBadge(path: string): HTMLElement {
+  const b = h('span.proj-mem', { title: 'Claude Code and Codex share memory here' }, h('span.mem-dot'), 'memory');
+  b.style.setProperty('--mem', memoryColor(path));
+  return b;
+}
+
+/** Status bar: shows whether this project's memory is shared, and connects it in one click when it isn't. */
+function memoryStatusButton(): HTMLElement {
+  const proj = memCurrent();
+  if (!S.mem || !proj) return h('button.status-btn', { title: 'Shared memory (Ctrl+Shift+M)', onclick: () => toggleMemory(ctx) }, 'Memory');
+  if (memReady(proj)) {
+    const b = h('button.status-btn.mem-status.on', {
+      title: `Claude Code and Codex share memory in ${baseName(proj)} (${shortPath(proj)}/.baton/memory.md). Click to see it (Ctrl+Shift+M).`,
+      onclick: () => toggleMemory(ctx),
+    }, h('span.mem-dot'), 'Memory shared');
+    b.style.setProperty('--mem', memoryColor(proj));
+    return b;
+  }
+  return h('button.status-btn.mem-status.off', {
+    title: `Claude Code and Codex don't share memory in ${baseName(proj)} yet. Click to connect them.`,
+    onclick: async () => {
+      await connectMemory(proj);
+      toggleMemory(ctx, true);
+    },
+  }, '+ Connect memory');
 }
 
 function renderUsage() {
@@ -2173,6 +2299,10 @@ const ctx: Ctx = {
   resumeSession,
   focusTerminal: () => S.active?.view.focus(),
   memoryEl: el.memory,
+  memoryProject: () => memCurrent(),
+  memoryStatus: () => S.mem,
+  connectMemory: (p: string) => connectMemory(p),
+  refreshMemory: () => refreshMem(),
   onLayout: () => {
     const g = S.active?.group;
     if (g) for (const l of visiblePanes(g)) l.pane.view.fit();
@@ -2219,6 +2349,7 @@ async function boot() {
   renderStatus();
   renderTabs();
   await refreshSidebar();
+  await refreshMem();
   if (S.projects[0] && !S.selected) {
     S.selected = S.projects[0].path;
     S.expanded.add(S.projects[0].path);
@@ -2244,7 +2375,8 @@ async function boot() {
   api().inbox().then(deliverInbox, () => undefined);
   setInterval(updateStatuses, 1000);
   setInterval(refreshSidebar, 10000);
-  window.addEventListener('focus', () => refreshSidebar());
+  setInterval(refreshMem, 10000);
+  window.addEventListener('focus', () => (refreshSidebar(), refreshMem()));
   window.addEventListener('beforeunload', persistTabs);
 }
 
@@ -2367,6 +2499,8 @@ async function smokeScene(scenes: string[]) {
     await applyLayout(a.group, 'grid4');
     if (scenes.includes('picker')) setTimeout(chooseLayout, 2500);
     if (scenes.includes('slot')) setTimeout(() => S.active && pickForSlot(S.active), 2500);
+    if (scenes.includes('connect')) setTimeout(() => connectMemory(memCurrent()), 2000);
+    if (scenes.includes('memory')) setTimeout(() => toggleMemory(ctx, true), scenes.includes('connect') ? 3200 : 1800);
     return;
   }
   if (scenes.includes('pair')) {

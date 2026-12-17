@@ -42,6 +42,8 @@ const api: BatonApi = {
   memoryRemove: (scope, id, project) => ipcRenderer.invoke('memory:remove', scope, id, project),
   memoryLink: (project) => ipcRenderer.invoke('memory:link', project),
   memoryUnlink: (project) => ipcRenderer.invoke('memory:unlink', project),
+  memoryStatus: (projects) => ipcRenderer.invoke('memory:status', projects),
+  memoryConnect: (project) => ipcRenderer.invoke('memory:connect', project),
 
   setupScan: () => ipcRenderer.invoke('setup:scan'),
   setupFinish: (choice) => ipcRenderer.invoke('setup:finish', choice),
