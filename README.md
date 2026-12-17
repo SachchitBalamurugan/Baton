@@ -33,6 +33,12 @@ Open any project, resume any Claude Code or Codex session in one click, split th
 ![One tab split into three panes](screenshots/split-panes.png)
 *Split panes: put Claude Code and Codex side by side in one tab (Ctrl+Shift+A opens the other agent beside the one you're in).*
 
+![Four terminals in one tab: Claude Code and Codex on the same project marked shared memory, a Claude session on another project, and a shell](screenshots/four-panes.png)
+*Layouts: up to four terminals in one tab, each from any project or session. The two panes on checkout-service are marked shared memory because both agents read that project's Baton memory.*
+
+![Agents view listing running sub-agents, with Claude Code and Codex side by side and a sub-agent count on each title bar](screenshots/sub-agents.png)
+*Sub-agents: the Agents view shows what each sub-agent is doing, and every pane's title bar counts the ones still running.*
+
 ![Projects view with Claude and Codex sessions per project, and a handoff offer after Claude hit its limit](screenshots/projects.png)
 *Projects: every folder your agents worked in, with a one-click Resume last. Here Claude hit its limit and Baton offers to hand off to Codex.*
 
@@ -48,13 +54,16 @@ These are from Baton's test mode with made-up projects.
 
 - **Projects and sessions.** The sidebar lists every folder Claude Code or Codex has worked in, with each session's first prompt, git branch and age. Click a session to resume it in a tab (`claude --resume <id>` or `codex resume <id>`), or start a new Claude, Codex or shell tab in that folder. Pin folders that no agent has touched yet.
 - **Split panes.** Run Claude Code and Codex side by side in one tab, Ghostty style. Ctrl+Shift+D splits right and Ctrl+Shift+E splits down, each opening a shell in the same folder. Ctrl+Shift+A opens the other agent beside the one you're in: Codex next to Claude, Claude next to Codex, or Claude next to a shell. Drag a divider to resize (double-click it, or run Make panes equal size from Ctrl+Shift+P, to even them out), move between panes with Ctrl+Alt+Arrow, and zoom one pane to fill the tab with Ctrl+Shift+Enter. The pane you're typing in is bright and the others dim. The tab shows the focused pane's name and status, plus a small count of its panes, and splits come back with each pane resuming its own session.
+- **Layouts, up to 4 terminals in one view.** Click the layout button in the tab bar (or Ctrl+Shift+L) and pick one pane, two side by side, two stacked, one big with two on the right, three columns or a 2x2 grid. New slots take your other open tabs first, then a new shell. Each pane gets a title bar with what runs there: click ⇄ to put any Claude Code, Codex or shell session in that slot (a new one, an open tab, or a past session from that project), ⤢ to zoom, × to close. Drag a title bar, or a tab from the tab bar, onto another pane: drop in the middle to swap, or on an edge to put it beside. Nothing is closed when you rearrange; a pane you replace moves to its own tab.
+- **Shared memory marker.** Panes whose agents read the same project's Baton memory get a colored top edge and a shared memory label, one color per project, so you can see which ones share context.
+- **Make it yours.** Settings, Layout and look: when to show pane title bars, the accent color, how much to dim panes you aren't typing in, and whether to show the shared memory marker.
 - **Tabs that come back.** Open tabs are saved and restored when Baton starts again, and agent tabs resume their own session.
 - **Go to anything and commands.** Ctrl+Shift+O searches projects and sessions. Ctrl+Shift+P runs commands.
 - **Tab status and alerts.** Each tab shows starting, working, idle, Needs input, done, limit or exited. When Claude Code asks for permission or Codex asks for an approval, the tab turns peach and says Needs input; when a turn finishes it says done. Typing in the tab clears it. A chip in the tab bar counts the tabs that need input and jumps to the next one. Baton also shows a desktop alert and flashes the taskbar when you aren't looking at that tab (Settings, Desktop alerts: when I'm not looking, always or off).
 - **Shared memory.** One Markdown file per project (`.baton/memory.md`) and one global file (`~/.baton/memory/global.md`). Both agents can read and add to it through Baton's MCP server, and `baton memory link` adds a short block to `CLAUDE.md` and `AGENTS.md` so each agent loads it at startup.
 - **Usage meters.** The status bar shows how much of each agent's usage window is gone. Click a meter to open the Usage view.
 - **Sidebar views.** A rail on the left switches between Projects (filter by All, Claude, Codex or Pinned, with a one-click Resume last per project), Claude and Codex (every past session of that agent across all projects, grouped by Today, Yesterday, This week and Older), and Usage (each agent's window, reset time and weekly use, tokens per day for the last 14 days, the projects and sessions that used the most this window, and the handoff settings). The agent icons are Baton's own drawings, not the official logos.
-- **Sub-agents.** The Agents view on the rail lists every open Claude Code and Codex tab with the sub-agents it started underneath: what each one is doing, whether it is running, done or failed, how long it has run, and its tool calls and tokens when the transcript records them. Click a session to jump to its tab. A badge on the rail icon counts the sub-agents still running. Baton reads this from the transcripts on disk (Claude Code's Task/Agent calls, Codex's `spawn_agent` threads) every 2 seconds while the view is open, and every 5 seconds otherwise for the badge.
+- **Sub-agents.** The Agents view on the rail lists every open Claude Code and Codex tab with the sub-agents it started underneath: what each one is doing, whether it is running, done or failed, how long it has run, and its tool calls and tokens when the transcript records them. Click a session to jump to its tab. A badge on the rail icon counts the sub-agents still running, and each pane's title bar shows how many of its own are running (click it to open the Agents view). Baton reads this from the transcripts on disk (Claude Code's Task/Agent calls, Codex's `spawn_agent` threads) every 2 seconds while the view is open, and every 5 seconds otherwise for the badge.
 - **Fast terminal, ideas from Ghostty.** Tabs draw on the GPU with WebGL and fall back to the DOM renderer if the GPU drops out. Only recently shown tabs keep a GPU renderer, so a pile of agent tabs doesn't run out of WebGL contexts. Keystroke echo goes out the moment it arrives while big output is batched, and the shell is paused if the window falls behind. Resizing the window sends one size every 25 ms instead of one per pixel, so Claude Code and Codex don't redraw on every step of a drag. Unicode 11 widths keep emoji and spinners lined up.
 - **Small things that help.** Ctrl+= and Ctrl+- zoom the text in a tab. A global hotkey (Control+Alt+\` by default, change it in Settings) brings Baton up from anywhere and sends it away again. Programs that report progress with OSC 9;4 get a bar on their tab and on the taskbar button. Clickable OSC 8 links and OSC 52 copy work too.
 - **Handoff.** When an agent hits its limit (or gets close), Baton offers to hand off. A handoff writes a brief to `.baton/handoffs/` with the original task, where the work stopped, the recent conversation, the files changed, the git state and the shared memory, then opens the other agent in the same folder with a prompt to read that brief and continue. Set the handoff to ask, automatic or off in Settings. It asks by default; pick Automatic and Baton hands off on its own the moment a limit hits.
@@ -188,6 +197,7 @@ Add `--json` to projects, sessions, memory, usage and inbox for scripts.
 | Ctrl+Alt+Arrow | Focus the pane in that direction |
 | Ctrl+Alt+Shift+Arrow | Move the divider of this pane |
 | Ctrl+Shift+Enter | Zoom this pane (toggle) |
+| Ctrl+Shift+L | Layout: up to 4 terminals in this tab |
 | Ctrl+Shift+H | Hand off to the other agent |
 | Ctrl+Shift+M | Shared memory |
 | Ctrl+Shift+F | Find in terminal |
@@ -219,7 +229,7 @@ Added or different:
 - Usage meters and limit detection, with a handoff brief when one agent runs out.
 - Slash commands for the agents to ask, message and hand off to each other.
 
-Rex has things Baton does not yet: split panes, a GPU renderer, its own status protocol for any tool, and remote servers.
+Rex has things Baton does not yet: its own status protocol for any tool, and remote servers.
 
 ## Develop
 

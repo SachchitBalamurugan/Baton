@@ -45,7 +45,18 @@ export interface Settings {
   gpu: boolean;
   /** Global hotkey that shows or hides Baton from anywhere, like a drop-down terminal. Empty = off. */
   quickTerminalKey: string;
+  /** Title bars on panes: only when a tab is split (auto), on every pane, or never. */
+  paneHeaders: PaneHeaders;
+  /** How bright panes without focus stay, in percent (100 = no dimming). */
+  dimUnfocused: number;
+  /** Mark panes that share a project's Baton memory with a matching color. */
+  memoryMarkers: boolean;
+  /** Accent color for focus rings, buttons and highlights. */
+  accent: Accent;
 }
+
+export type PaneHeaders = 'auto' | 'always' | 'off';
+export type Accent = 'purple' | 'blue' | 'pink' | 'teal' | 'orange';
 
 export const DEFAULT_SETTINGS: Settings = {
   shell: '',
@@ -67,6 +78,10 @@ export const DEFAULT_SETTINGS: Settings = {
   notify: 'unfocused',
   gpu: true,
   quickTerminalKey: 'Control+Alt+`',
+  paneHeaders: 'auto',
+  dimUnfocused: 70,
+  memoryMarkers: true,
+  accent: 'purple',
 };
 
 export function settingsFile(): string {

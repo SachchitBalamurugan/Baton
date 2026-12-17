@@ -200,6 +200,25 @@ export async function openSettings(ctx: Ctx) {
   const roots = h('textarea.input', { rows: 3, spellcheck: false, placeholder: 'One folder per line' });
   roots.value = s.projectRoots.join('\n');
   const wtSetup = text(s.worktreeSetup || '', 'e.g. npm install');
+  const select = <T extends string>(value: T, opts: [T, string][]) => {
+    const el = h('select.input', null, ...opts.map(([v, l]) => h('option', { value: v }, l)));
+    el.value = value;
+    return el;
+  };
+  const heads = select(s.paneHeaders || 'auto', [
+    ['auto', 'When a tab has more than one pane'],
+    ['always', 'Always'],
+    ['off', 'Never'],
+  ]);
+  const accent = select(s.accent || 'purple', [
+    ['purple', 'Purple'],
+    ['blue', 'Blue'],
+    ['pink', 'Pink'],
+    ['teal', 'Teal'],
+    ['orange', 'Orange'],
+  ]);
+  const dim = num(s.dimUnfocused ?? 70, 30, 100);
+  const memMarks = h('input', { type: 'checkbox', checked: s.memoryMarkers !== false });
 
   const splitArgs = (v: string) => v.match(/"[^"]*"|'[^']*'|\S+/g)?.map((a) => a.replace(/^(["'])(.*)\1$/, '$2')) || [];
 
@@ -224,6 +243,10 @@ export async function openSettings(ctx: Ctx) {
       notify: notify.value as Settings['notify'],
       projectRoots: roots.value.split(/\r?\n/).map((x) => x.trim()).filter(Boolean),
       worktreeSetup: wtSetup.value.trim(),
+      paneHeaders: heads.value as Settings['paneHeaders'],
+      accent: accent.value as Settings['accent'],
+      dimUnfocused: Math.min(100, Math.max(30, Number(dim.value) || 70)),
+      memoryMarkers: memMarks.checked,
     };
     try {
       const next = await api().saveSettings(patch);
@@ -261,6 +284,12 @@ export async function openSettings(ctx: Ctx) {
         h('label.check', null, inShell, h('span', null, 'Run agents inside your shell, so quitting one leaves you at the prompt')),
         h('label.check', null, gpu, h('span', null, 'Draw terminals on the GPU (WebGL), falls back if the GPU fails')),
         field('Show or hide Baton from anywhere', quickKey, 'A global hotkey, like Control+Alt+`. Empty = off.'),
+      ),
+      h('div.group', null,
+        h('h4', null, 'Layout and look'),
+        field('Pane title bars', heads, 'Shows what runs in each pane, with buttons to swap, zoom and close.'),
+        h('div.two', null, field('Accent color', accent), field('Unfocused pane brightness %', dim)),
+        h('label.check', null, memMarks, h('span', null, 'Mark panes that share the same project memory')),
       ),
       h('div.group', null,
         h('h4', null, 'Projects'),

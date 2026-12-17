@@ -272,3 +272,83 @@ export function mapPanes<T, U>(tree: Node<T>, fn: (pane: T, id: string) => U): N
   if (tree.kind === 'leaf') return { kind: 'leaf', id: tree.id, pane: fn(tree.pane, tree.id) };
   return { ...tree, a: mapPanes(tree.a, fn), b: mapPanes(tree.b, fn) };
 }
+
+// ---------------------------------------------------------------- layouts (Baton)
+
+/** Ready-made layouts for up to four panes in one tab. */
+export type LayoutPreset = 'one' | 'cols2' | 'rows2' | 'main3' | 'cols3' | 'grid4';
+export const LAYOUT_PRESETS: LayoutPreset[] = ['one', 'cols2', 'rows2', 'main3', 'cols3', 'grid4'];
+export const PRESET_SLOTS: Record<LayoutPreset, number> = { one: 1, cols2: 2, rows2: 2, main3: 3, cols3: 3, grid4: 4 };
+export const PRESET_NAMES: Record<LayoutPreset, string> = {
+  one: 'One pane',
+  cols2: 'Two side by side',
+  rows2: 'Two stacked',
+  main3: 'One big, two on the right',
+  cols3: 'Three columns',
+  grid4: 'Four in a grid',
+};
+
+const sp = <T>(dir: Dir, a: Node<T>, b: Node<T>, ratio = 0.5): Node<T> => ({ kind: 'split', dir, ratio, a, b });
+
+/**
+ * Build a preset's tree from leaves, filled in reading order. Pass exactly PRESET_SLOTS[name] leaves
+ * (extra ones are ignored; missing ones throw).
+ */
+export function presetTree<T>(name: LayoutPreset, items: { id: string; pane: T }[]): Node<T> {
+  const need = PRESET_SLOTS[name];
+  if (items.length < need) throw new Error(`layout ${name} needs ${need} panes, got ${items.length}`);
+  const l = items.slice(0, need).map((i) => leaf(i.id, i.pane));
+  switch (name) {
+    case 'one':
+      return l[0];
+    case 'cols2':
+      return sp('h', l[0], l[1]);
+    case 'rows2':
+      return sp('v', l[0], l[1]);
+    case 'main3':
+      return sp('h', l[0], sp('v', l[1], l[2]));
+    case 'cols3':
+      return sp('h', l[0], sp('h', l[1], l[2]), 1 / 3);
+    case 'grid4':
+      // Reading order: top left, top right, bottom left, bottom right.
+      return sp('v', sp('h', l[0], l[1]), sp('h', l[2], l[3]));
+  }
+}
+
+/** Order leaves the way people read a screen: top to bottom, then left to right. */
+export function screenOrder<T>(tree: Node<T>): { id: string; pane: T }[] {
+  return layout(tree)
+    .slice()
+    .sort((p, q) => Math.abs(p.rect.y - q.rect.y) > 1e-6 ? p.rect.y - q.rect.y : p.rect.x - q.rect.x)
+    .map(({ id, pane }) => ({ id, pane }));
+}
+
+/** Swap two leaves (id and pane together), keeping the shape and sizes. */
+export function swap<T>(tree: Node<T>, a: string, b: string): Node<T> {
+  const la = leaves(tree).find((l) => l.id === a);
+  const lb = leaves(tree).find((l) => l.id === b);
+  if (!la || !lb || a === b) return tree;
+  const go = (n: Node<T>): Node<T> => {
+    if (n.kind === 'leaf') return n.id === a ? leaf(lb.id, lb.pane) : n.id === b ? leaf(la.id, la.pane) : n;
+    return { ...n, a: go(n.a), b: go(n.b) };
+  };
+  return go(tree);
+}
+
+/** Move leaf `from` next to leaf `to` (on `side` along `dir`). Returns the tree unchanged if either is missing. */
+export function move<T>(tree: Node<T>, from: string, to: string, dir: Dir, side: 'before' | 'after'): Node<T> {
+  const lf = leaves(tree).find((l) => l.id === from);
+  if (!lf || from === to || !leaves(tree).some((l) => l.id === to)) return tree;
+  const rest = remove(tree, from);
+  if (!rest) return tree;
+  return split(rest, to, dir, leaf(lf.id, lf.pane), side);
+}
+
+/** Which preset a tree looks like, if any (shape only). */
+export function presetOf<T>(tree: Node<T>): LayoutPreset | null {
+  const shape = (n: Node<T>): string => (n.kind === 'leaf' ? 'L' : `${n.dir}(${shape(n.a)},${shape(n.b)})`);
+  const s = shape(tree);
+  const ids = leaves(tree).map((l) => ({ id: l.id, pane: l.pane }));
+  for (const p of LAYOUT_PRESETS) if (PRESET_SLOTS[p] === ids.length && shape(presetTree(p, ids)) === s) return p;
+  return null;
+}

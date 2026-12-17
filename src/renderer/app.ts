@@ -37,6 +37,15 @@ import {
   sibling,
   split as splitTree,
   toSaved,
+  move as moveLeaf,
+  presetOf,
+  presetTree,
+  screenOrder,
+  swap as swapLeaves,
+  LAYOUT_PRESETS,
+  PRESET_NAMES,
+  PRESET_SLOTS,
+  type LayoutPreset,
   type Dir,
   type Direction,
   type Divider,
@@ -54,7 +63,8 @@ import {
   type SidebarView,
   type ViewHost,
 } from './sidebar-views';
-import { AgentsView } from './subagents-view';
+import { AgentsView, onSubagentsChanged, runningSubagents } from './subagents-view';
+import { applyLook, memoryColor, openLayoutPicker, openSlotPicker, presetDiagram } from './layouts';
 
 const LOGO_SUBTITLE: Record<TabKind, string> = {
   claude: 'Claude Code, with shared memory and handoff to Codex',
@@ -100,6 +110,8 @@ interface Tab {
   /** OSC 9;4 progress, if the program in the tab reports one. */
   progress?: { state: number; percent: number } | null;
   introBuf?: string[];
+  /** Title bar shown when the tab is split (or always, per settings). */
+  head?: PaneHead;
 }
 type Status = 'starting' | 'working' | 'idle' | 'blocked' | 'done' | 'limit' | 'exited';
 
@@ -398,6 +410,7 @@ function layoutGroup(g: Group) {
     else pane.view.show();
   }
   renderDividers(g, g.zoomed ? [] : splitDividers(g.tree));
+  updateHeads(g);
 }
 
 function hideGroup(g: Group) {
@@ -608,6 +621,339 @@ async function closeGroup(g: Group | undefined) {
     if (!ok) return;
   }
   for (const p of panes) await closeTab(p, true);
+}
+
+// ---------------------------------------------------------------- pane title bars, slots and layouts
+
+interface PaneHead {
+  el: HTMLDivElement;
+  icon: HTMLElement;
+  title: HTMLElement;
+  sid: HTMLElement;
+  mem: HTMLElement;
+  subs: HTMLButtonElement;
+  zoom: HTMLButtonElement;
+}
+
+/** The pane being dragged by its title bar or by its tab in the tab bar. */
+let dragPane: Tab | null = null;
+
+const kindName = (k: TabKind) => (k === 'shell' ? 'Shell' : AGENT_NAME[k]);
+
+/** The project whose Baton memory an agent in this pane reads: the deepest known project around it. */
+function memoryProject(t: Tab): string {
+  const cwd = tabDir(t);
+  let best = '';
+  for (const p of S.projects) if (insideDir(cwd, p.path) && p.path.length > best.length) best = p.path;
+  return best || cwd;
+}
+
+function hasAgent(t: Tab): boolean {
+  return t.kind !== 'shell' || !!t.live?.running;
+}
+
+function paneHead(t: Tab): PaneHead {
+  const btn = (label: string, tip: string, fn: () => void) =>
+    h('button.ph-btn', {
+      title: tip,
+      draggable: false,
+      onclick: (e: Event) => {
+        e.stopPropagation();
+        fn();
+      },
+    }, label);
+  const head: PaneHead = {
+    el: h('div.pane-head'),
+    icon: h('span.ph-icon'),
+    title: h('span.ph-title'),
+    sid: h('span.ph-sid'),
+    mem: h('span.ph-mem'),
+    subs: h('button.ph-subs', { title: 'Show sub-agents', onclick: (e: Event) => (e.stopPropagation(), setView('agents')) }),
+    zoom: btn('⤢', 'Zoom this pane (Ctrl+Shift+Enter)', () => {
+      if (S.active !== t) activate(t);
+      toggleZoom();
+    }),
+  };
+  head.el.draggable = true;
+  head.el.title = 'Drag onto another pane to swap, or onto its edge to place it beside';
+  head.el.append(
+    head.icon,
+    head.title,
+    head.sid,
+    head.mem,
+    head.subs,
+    h('span.ph-gap'),
+    btn('⇄', 'Put another session in this pane', () => pickForSlot(t)),
+    head.zoom,
+    btn('×', 'Close pane (Ctrl+Shift+W)', () => closeTab(t)),
+  );
+  head.el.addEventListener('dblclick', (e) => {
+    if ((e.target as HTMLElement).closest('button')) return;
+    if (S.active !== t) activate(t);
+    toggleZoom();
+  });
+  head.el.addEventListener('dragstart', (e) => startPaneDrag(e, t));
+  head.el.addEventListener('dragend', endPaneDrag);
+  t.view.pane.prepend(head.el);
+  wireDrop(t);
+  return head;
+}
+
+/** Fill in each pane's title bar: what runs there, whether it shares memory, its sub-agents. */
+function updateHeads(g: Group) {
+  const panes = groupPanes(g);
+  const mode = S.settings.paneHeaders || 'auto';
+  const show = mode === 'always' || (mode === 'auto' && panes.length > 1);
+  const projects = new Map<Tab, string>();
+  const count = new Map<string, number>();
+  for (const p of panes) {
+    if (!hasAgent(p)) continue;
+    const key = memoryProject(p);
+    projects.set(p, key);
+    count.set(key, (count.get(key) || 0) + 1);
+  }
+  for (const p of panes) {
+    const box = p.view.pane;
+    const proj = projects.get(p);
+    const shared = !!proj && (count.get(proj) || 0) > 1;
+    box.classList.toggle('mem-shared', shared);
+    if (shared) box.style.setProperty('--mem', memoryColor(proj!));
+    else box.style.removeProperty('--mem');
+    if (!show) {
+      box.classList.remove('has-head');
+      if (p.head) p.head.el.hidden = true;
+      continue;
+    }
+    const hd = (p.head ||= paneHead(p));
+    hd.el.hidden = false;
+    box.classList.add('has-head');
+    const kind: TabKind = p.live?.running ? 'claude' : p.kind;
+    hd.icon.replaceChildren(kind === 'shell' ? h('span.ph-prompt', null, '>_') : icon(kind, 13));
+    const where = proj || tabDir(p);
+    hd.title.textContent = `${kindName(kind)} · ${baseName(where) || where}`;
+    hd.title.title = shortPath(tabDir(p));
+    const sid = p.live?.sessionId || p.sessionId;
+    hd.sid.textContent = sid ? sid.slice(0, 8) : '';
+    hd.sid.title = sid ? `Session ${sid}` : '';
+    hd.mem.hidden = !shared;
+    if (shared) {
+      hd.mem.textContent = 'shared memory';
+      hd.mem.title = `Shares Baton memory with ${count.get(proj!)! - 1} other pane${count.get(proj!)! > 2 ? 's' : ''} here (${shortPath(proj!)}/.baton/memory.md)`;
+    }
+    const subs = sid && hasAgent(p) ? runningSubagents(sid) : 0;
+    hd.subs.hidden = !subs;
+    if (subs) hd.subs.textContent = `${subs} sub-agent${subs === 1 ? '' : 's'}`;
+    hd.zoom.textContent = g.zoomed === p ? '⤡' : '⤢';
+  }
+}
+
+onSubagentsChanged(() => S.active && updateHeads(S.active.group));
+
+function startPaneDrag(e: DragEvent, t: Tab) {
+  dragPane = t;
+  e.dataTransfer?.setData('text/x-baton-pane', String(t.key));
+  if (e.dataTransfer) e.dataTransfer.effectAllowed = 'move';
+  document.body.classList.add('pane-dragging');
+}
+
+function endPaneDrag() {
+  dragPane = null;
+  document.body.classList.remove('pane-dragging');
+  for (const d of document.querySelectorAll('.drop-hint')) d.remove();
+}
+
+type Zone = 'center' | 'left' | 'right' | 'top' | 'bottom';
+
+function dropZone(box: HTMLElement, e: DragEvent): Zone {
+  const r = box.getBoundingClientRect();
+  const x = (e.clientX - r.left) / r.width;
+  const y = (e.clientY - r.top) / r.height;
+  if (x > 0.3 && x < 0.7 && y > 0.3 && y < 0.7) return 'center';
+  const d = { left: x, right: 1 - x, top: y, bottom: 1 - y };
+  return (Object.keys(d) as Zone[]).reduce((a, b) => ((d as any)[a] <= (d as any)[b] ? a : b));
+}
+
+function wireDrop(t: Tab) {
+  const box = t.view.pane;
+  let hint: HTMLElement | null = null;
+  const clear = () => {
+    hint?.remove();
+    hint = null;
+  };
+  box.addEventListener('dragover', (e) => {
+    if (!dragPane || dragPane === t || !S.tabs.includes(dragPane)) return;
+    e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+    const z = dropZone(box, e);
+    if (!hint) box.append((hint = h('div.drop-hint')));
+    hint.className = `drop-hint z-${z}`;
+    hint.textContent = z === 'center' ? (dragPane.group === t.group ? 'Swap' : 'Show here') : '';
+  });
+  box.addEventListener('dragleave', (e) => {
+    if (!box.contains(e.relatedTarget as Node)) clear();
+  });
+  box.addEventListener('drop', (e) => {
+    const src = dragPane;
+    clear();
+    if (!src || src === t || !S.tabs.includes(src)) return;
+    e.preventDefault();
+    const z = dropZone(box, e);
+    endPaneDrag();
+    dropPane(src, t, z);
+  });
+}
+
+function dropPane(src: Tab, target: Tab, z: Zone) {
+  const g = target.group;
+  if (z === 'center') replaceSlot(target, src);
+  else {
+    const dir: Dir = z === 'left' || z === 'right' ? 'h' : 'v';
+    const side = z === 'left' || z === 'top' ? 'before' : 'after';
+    if (src.group === g) g.tree = moveLeaf(g.tree, src.leafId, target.leafId, dir, side);
+    else {
+      detachPane(src);
+      attachBeside(src, target, dir, side);
+    }
+  }
+  g.zoomed = null;
+  activate(src);
+  renderTabs();
+  persistTabs();
+}
+
+/** Take a pane out of its tab's tree. A tab left empty goes away; its pane keeps running. */
+function detachPane(t: Tab) {
+  const g = t.group;
+  const tree = removeLeaf(g.tree, t.leafId);
+  if (tree) {
+    g.tree = tree;
+    if (g.zoomed === t) g.zoomed = null;
+    if (g.focus === t) g.focus = leaves(tree)[0].pane;
+    if (S.active?.group === g && S.active !== t) layoutGroup(g);
+  } else {
+    const gi = S.groups.indexOf(g);
+    if (gi >= 0) S.groups.splice(gi, 1);
+    for (const d of g.dividerEls) d.remove();
+    g.dividerEls = [];
+  }
+}
+
+function attachBeside(t: Tab, target: Tab, dir: Dir, side: 'before' | 'after' = 'after') {
+  const g = target.group;
+  g.tree = splitTree(g.tree, target.leafId, dir, leaf(t.leafId, t), side);
+  t.group = g;
+}
+
+/** Move a pane to a tab of its own, hidden behind the current one. Nothing is closed. */
+function toOwnTab(t: Tab) {
+  detachPane(t);
+  newGroup(leaf(t.leafId, t), t);
+  t.view.hide();
+  if (t.head) t.head.el.hidden = true;
+  t.view.pane.classList.remove('has-head', 'mem-shared', 'unfocused');
+}
+
+/** Show `src` in `target`'s slot. Within one tab the two swap; otherwise `target` moves to its own tab. */
+function replaceSlot(target: Tab, src: Tab) {
+  const g = target.group;
+  if (src.group === g) {
+    g.tree = swapLeaves(g.tree, src.leafId, target.leafId);
+    return;
+  }
+  detachPane(src);
+  attachBeside(src, target, 'h');
+  toOwnTab(target);
+}
+
+function slotLabel(t: Tab): string {
+  const order = screenOrder(t.group.tree);
+  const i = order.findIndex((l) => l.pane === t);
+  return order.length > 1 ? `slot ${i + 1}` : 'this pane';
+}
+
+/** ⇄ on a pane: pick an open tab, a new agent or shell, or a past session to show there. */
+function pickForSlot(t: Tab) {
+  if (!S.tabs.includes(t)) return;
+  const project = memoryProject(t);
+  const finish = (n: Tab | null) => {
+    if (!n) return;
+    activate(n);
+    renderTabs();
+    persistTabs();
+  };
+  openSlotPicker({
+    slotLabel: slotLabel(t),
+    project,
+    tabs: orderedPanes()
+      .filter((p) => p !== t)
+      .map((p) => ({ key: p.key, kind: p.kind, label: tabLabel(p), detail: `${kindName(p.kind)} · ${shortPath(tabDir(p))}${p.group === t.group ? ' · in this view' : ''}` })),
+    sessions: api().listSessions({ project, limit: 20 }).catch(() => []),
+    onTab: (key) => {
+      const src = S.tabs.find((p) => p.key === key);
+      if (!src || !S.tabs.includes(t)) return;
+      replaceSlot(t, src);
+      finish(src);
+    },
+    onNew: async (kind) => {
+      const n = await openTab({ kind, cwd: tabDir(t), beside: { pane: t, dir: 'h' }, activate: false });
+      if (n && S.tabs.includes(t)) toOwnTab(t);
+      finish(n);
+    },
+    onSession: async (s) => {
+      const open = S.tabs.find((p) => p.sessionId === s.id);
+      if (open) {
+        if (open !== t) replaceSlot(t, open);
+        return finish(open);
+      }
+      const n = await openTab({ kind: s.agent, cwd: s.cwd, resumeId: s.id, title: s.title, beside: { pane: t, dir: 'h' }, activate: false });
+      if (n && S.tabs.includes(t)) toOwnTab(t);
+      finish(n);
+    },
+  });
+}
+
+function chooseLayout() {
+  const g = S.active?.group;
+  if (!g) return newTab('shell');
+  openLayoutPicker({ current: presetOf(g.tree), panes: groupPanes(g).length, onPick: (p) => applyLayout(g, p) });
+}
+
+/**
+ * Arrange a tab as a preset. Panes already there keep their reading order. Extra panes move to
+ * their own tabs; missing slots take other one-pane tabs first, then new shells.
+ */
+async function applyLayout(g: Group, preset: LayoutPreset) {
+  if (!S.groups.includes(g)) return;
+  const want = PRESET_SLOTS[preset];
+  let items = screenOrder(g.tree);
+  if (items.length > want) {
+    // Keep the first panes in reading order, and always the focused one.
+    const keep = items.slice(0, want).map((l) => l.pane);
+    if (!keep.includes(g.focus)) keep[want - 1] = g.focus;
+    for (const l of items) if (!keep.includes(l.pane)) toOwnTab(l.pane);
+    items = screenOrder(g.tree);
+  }
+  // Fill from other tabs that hold one pane, nearest first.
+  for (const other of [...S.groups]) {
+    if (items.length >= want) break;
+    if (other === g || groupPanes(other).length !== 1) continue;
+    const p = other.focus;
+    detachPane(p);
+    attachBeside(p, items[items.length - 1].pane, 'h');
+    items = screenOrder(g.tree);
+  }
+  while (items.length < want) {
+    const n = await openTab({ kind: 'shell', cwd: tabDir(g.focus), beside: { pane: items[items.length - 1].pane, dir: 'h' }, activate: false });
+    if (!n) break;
+    items = screenOrder(g.tree);
+  }
+  if (items.length !== want) return;
+  g.tree = presetTree(preset, items);
+  for (const l of items) l.pane.group = g;
+  g.zoomed = null;
+  activate(groupPanes(g).includes(g.focus) ? g.focus : items[0].pane);
+  renderTabs();
+  persistTabs();
 }
 
 function cycle(delta: number) {
@@ -832,12 +1178,19 @@ function renderTabs() {
       ),
     );
     for (const p of panes) p.el = node;
+    // Drag a tab onto a pane to show it in that slot.
+    node.draggable = true;
+    node.addEventListener('dragstart', (e) => startPaneDrag(e, g.focus));
+    node.addEventListener('dragend', endPaneDrag);
     list.append(node);
   });
   const waiting = S.tabs.filter((t) => t.status === 'blocked').length;
   const add = h('div.tab-new', null,
     waiting
       ? h('button.chip.needs-chip', { title: 'Show the next tab that needs your input', onclick: nextBlocked }, `${waiting} need${waiting === 1 ? 's' : ''} input`)
+      : null,
+    S.active
+      ? h('button.icon-btn.lay-btn', { title: 'Layout: up to 4 terminals in this tab (Ctrl+Shift+L)', onclick: () => chooseLayout() }, presetDiagram(presetOf(S.active.group.tree) || 'grid4'))
       : null,
     h('button.icon-btn', { title: 'New shell tab (Ctrl+Shift+T)', onclick: () => newTab('shell') }, '+'),
     h('button.chip.kind-claude', { title: 'New Claude Code tab', onclick: () => newTab('claude') }, 'Claude'),
@@ -846,6 +1199,7 @@ function renderTabs() {
   el.tabbar.append(list, add);
   const act = list.querySelector('.tab.active') as HTMLElement | null;
   act?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  if (S.active) updateHeads(S.active.group);
 }
 
 function newTab(kind: TabKind, cwd = currentProject()) {
@@ -1696,6 +2050,9 @@ const ACTIONS: Action[] = [
   { id: 'settings', label: 'Settings', keys: 'Ctrl+,', run: () => openSettings(ctx) },
   { id: 'settings-json', label: 'Open settings.json', keys: '', run: () => api().openSettingsFile() },
   { id: 'open-folder', label: 'Open folder…', keys: '', run: () => openFolder() },
+  { id: 'layout', label: 'Layout: choose how panes are arranged', keys: 'Ctrl+Shift+L', run: () => chooseLayout() },
+  ...LAYOUT_PRESETS.map((p) => ({ id: `layout-${p}`, label: `Layout: ${PRESET_NAMES[p]}`, keys: '', run: () => S.active && applyLayout(S.active.group, p) })),
+  { id: 'slot', label: 'Put another session in this pane', keys: '', run: () => S.active && pickForSlot(S.active) },
   { id: 'sidebar', label: 'Toggle sidebar', keys: 'Ctrl+Shift+B', run: () => toggleSidebar() },
   { id: 'view-projects', label: 'Show projects', keys: '', run: () => setView('projects') },
   { id: 'view-claude', label: 'Show Claude sessions', keys: '', run: () => setView('claude') },
@@ -1741,6 +2098,7 @@ const KEYS: Record<string, () => void> = {
   'ctrl+shift+e': () => splitPane('v'),
   'ctrl+shift+a': () => openOtherAgentBeside(),
   'ctrl+shift+enter': toggleZoom,
+  'ctrl+shift+l': () => chooseLayout(),
   'ctrl+alt+arrowleft': () => focusDir('left'),
   'ctrl+alt+arrowright': () => focusDir('right'),
   'ctrl+alt+arrowup': () => focusDir('up'),
@@ -1799,6 +2157,8 @@ const ctx: Ctx = {
     const fontChanged = s.fontFamily !== S.settings.fontFamily || s.fontSize !== S.settings.fontSize;
     const gpuChanged = (s.gpu !== false) !== (S.settings.gpu !== false);
     S.settings = s;
+    applyLook(s);
+    if (S.active) layoutGroup(S.active.group);
     if (fontChanged) for (const t of S.tabs) t.view.setFont(s.fontFamily, s.fontSize);
     if (gpuChanged) for (const t of S.tabs) t.view.setGpu(s.gpu !== false);
     refreshSidebar();
@@ -1824,6 +2184,7 @@ const ctx: Ctx = {
 async function boot() {
   S.init = await api().init();
   S.settings = S.init.settings;
+  applyLook(S.settings);
   setHome(S.init.home);
   document.body.classList.add(`os-${S.init.platform}`);
 
@@ -1994,6 +2355,20 @@ async function smokeScene(scenes: string[]) {
     }, 900);
     return;
   }
+  if (scenes.includes('grid')) {
+    // Four slots in one view: Claude and Codex sharing one project's memory, plus two other projects.
+    const dirs = [...S.projects.map((p) => p.path), cwd, cwd, cwd];
+    const a = await openTab({ kind: 'claude', cwd: dirs[0] });
+    if (!a) return;
+    await openTab({ kind: 'codex', cwd: dirs[0], beside: { pane: a, dir: 'h' }, activate: false });
+    await openTab({ kind: 'claude', cwd: dirs[1], activate: false });
+    await openTab({ kind: 'shell', cwd: dirs[2], activate: false });
+    activate(a);
+    await applyLayout(a.group, 'grid4');
+    if (scenes.includes('picker')) setTimeout(chooseLayout, 2500);
+    if (scenes.includes('slot')) setTimeout(() => S.active && pickForSlot(S.active), 2500);
+    return;
+  }
   if (scenes.includes('pair')) {
     // Claude Code on the left and Codex beside it, in the selected project.
     const left = await openTab({ kind: 'claude', cwd });
@@ -2033,6 +2408,12 @@ async function smokeScene(scenes: string[]) {
       if (s) await openTab({ kind: agent, cwd: s.cwd, resumeId: s.id, activate: agent === 'claude' });
     }
     agentsView?.poke();
+    if (scenes.includes('side')) {
+      // The two sessions side by side, each title bar counting its running sub-agents.
+      if (S.active) await applyLayout(S.active.group, 'cols2');
+      setTimeout(() => agentsView?.poke(), 1500);
+      return;
+    }
   }
   const t = await openTab({ kind: 'shell', cwd: S.init.home, activate: !scenes.includes('agents') && !scenes.includes('missing') && !watchAgents });
   if (scenes.includes('blocked') && t) activate(t);

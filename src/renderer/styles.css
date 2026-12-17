@@ -1320,7 +1320,7 @@ body.sidebar-hidden #sb-resizer {
   border-top: 1px solid var(--line-2);
 }
 .pane.unfocused {
-  opacity: 0.7;
+  opacity: var(--dim-unfocused, 0.7);
 }
 .split-divider {
   position: absolute;
@@ -2489,4 +2489,343 @@ textarea.input {
   margin-top: 5px;
   color: var(--fg-mute);
   font-size: 11.5px;
+}
+
+
+/* ---------------------------------------------------------------- pane title bars and layouts */
+.pane-head {
+  flex: 0 0 24px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0 4px 0 8px;
+  background: var(--bg-1);
+  border-bottom: 1px solid var(--line);
+  font: 12px var(--ui-font);
+  color: var(--fg-dim);
+  cursor: grab;
+  user-select: none;
+  min-width: 0;
+}
+.pane-head[hidden] {
+  display: none;
+}
+.pane:not(.unfocused) .pane-head {
+  color: var(--fg);
+  background: var(--bg-2);
+}
+.pane-head:active {
+  cursor: grabbing;
+}
+.ph-icon {
+  display: inline-flex;
+  align-items: center;
+}
+.ph-prompt {
+  font: 600 11px var(--mono);
+  color: var(--shell);
+}
+.ph-title {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.ph-sid {
+  font: 11px var(--mono);
+  color: var(--fg-mute);
+  white-space: nowrap;
+}
+.ph-mem {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 7px;
+  height: 17px;
+  border-radius: 9px;
+  font-size: 11px;
+  color: var(--mem, var(--accent));
+  background: color-mix(in srgb, var(--mem, var(--accent)) 14%, transparent);
+  white-space: nowrap;
+}
+.ph-mem::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--mem, var(--accent));
+}
+.ph-mem[hidden],
+.ph-subs[hidden] {
+  display: none;
+}
+.ph-subs {
+  height: 17px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: 9px;
+  font: 11px var(--ui-font);
+  color: var(--done);
+  background: #aab4ff1f;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.ph-subs::before {
+  content: '● ';
+  animation: ph-pulse 1.6s ease-in-out infinite;
+}
+@keyframes ph-pulse {
+  50% {
+    opacity: 0.35;
+  }
+}
+.ph-gap {
+  flex: 1;
+}
+.ph-btn {
+  width: 22px;
+  height: 20px;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--fg-mute);
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+}
+.ph-btn:hover {
+  background: var(--bg-hover);
+  color: var(--fg);
+}
+/* Panes that read the same project memory get a colored top edge, one color per project. */
+.pane.mem-shared {
+  box-shadow: inset 0 2px 0 var(--mem);
+}
+.pane.mem-shared.has-head {
+  box-shadow: none;
+}
+.pane.mem-shared .pane-head {
+  box-shadow: inset 0 2px 0 var(--mem);
+}
+body.no-mem-markers .pane.mem-shared,
+body.no-mem-markers .pane.mem-shared .pane-head {
+  box-shadow: none;
+}
+body.no-mem-markers .ph-mem {
+  display: none;
+}
+/* Dragging a pane: let the terminals ignore the mouse so the drop lands on the pane. */
+body.pane-dragging .term-host {
+  pointer-events: none;
+}
+.drop-hint {
+  position: absolute;
+  z-index: 20;
+  pointer-events: none;
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+  border: 2px solid var(--accent);
+  border-radius: 6px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font: 600 13px var(--ui-font);
+  color: var(--fg);
+}
+.drop-hint.z-center {
+  inset: 20%;
+}
+.drop-hint.z-left {
+  inset: 4px 50% 4px 4px;
+}
+.drop-hint.z-right {
+  inset: 4px 4px 4px 50%;
+}
+.drop-hint.z-top {
+  inset: 4px 4px 50% 4px;
+}
+.drop-hint.z-bottom {
+  inset: 50% 4px 4px 4px;
+}
+.tab[draggable='true'] {
+  -webkit-user-drag: element;
+}
+
+/* layout button and picker */
+.lay-diagram {
+  position: relative;
+  display: inline-block;
+  width: 26px;
+  height: 17px;
+}
+.lay-cell {
+  position: absolute;
+  box-sizing: border-box;
+  border: 1.5px solid currentColor;
+  border-radius: 2px;
+  margin: 0;
+  outline: 1px solid var(--bg);
+}
+.lay-cell.on {
+  background: var(--accent);
+}
+.lay-btn {
+  color: var(--fg-dim);
+  padding: 0 6px;
+}
+.lay-btn:hover {
+  color: var(--accent);
+}
+.lay-btn .lay-diagram {
+  width: 20px;
+  height: 13px;
+}
+.modal-layout {
+  width: min(620px, 92vw);
+}
+.lay-hint {
+  color: var(--fg-mute);
+  font-size: 12px;
+}
+.lay-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px;
+  margin: 12px 0;
+}
+.lay-item {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 14px 8px 10px;
+  border: 1px solid var(--line-2);
+  border-radius: 8px;
+  background: var(--bg-2);
+  color: var(--fg-dim);
+  font: 12px var(--ui-font);
+  cursor: pointer;
+}
+.lay-item:hover,
+.lay-item:focus-visible {
+  border-color: var(--accent);
+  color: var(--fg);
+  outline: none;
+}
+.lay-item.current {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, var(--bg-2));
+}
+.lay-item .lay-diagram {
+  width: 64px;
+  height: 40px;
+  color: var(--accent);
+}
+.lay-name {
+  color: var(--fg);
+  font-weight: 600;
+}
+.lay-note {
+  color: var(--fg-mute);
+  font-size: 11px;
+}
+.lay-item kbd {
+  position: absolute;
+  top: 6px;
+  right: 8px;
+  font: 10px var(--mono);
+  color: var(--fg-mute);
+}
+.lay-help {
+  color: var(--fg-dim);
+  font-size: 12px;
+  line-height: 1.5;
+  margin: 0;
+}
+
+/* slot picker */
+.modal-slot {
+  width: min(560px, 92vw);
+}
+.slot-picker .slot-sec {
+  margin: 12px 0 6px;
+  color: var(--fg-mute);
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+.slot-new {
+  display: flex;
+  gap: 8px;
+}
+.slot-list {
+  display: flex;
+  flex-direction: column;
+  max-height: 240px;
+  overflow: auto;
+}
+.slot-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 5px;
+  background: none;
+  color: var(--fg);
+  text-align: left;
+  font: 13px var(--ui-font);
+  cursor: pointer;
+  min-width: 0;
+}
+.slot-row:hover,
+.slot-row:focus-visible {
+  background: var(--bg-hover);
+  outline: none;
+}
+.slot-label {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex: 1;
+  min-width: 0;
+}
+.slot-detail {
+  color: var(--fg-mute);
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+.slot-shell {
+  font: 600 11px var(--mono);
+  color: var(--shell);
+  width: 14px;
+}
+.slot-empty {
+  color: var(--fg-mute);
+  font-size: 12px;
+  padding: 6px 8px;
+}
+.lay-picker,
+.slot-picker {
+  padding: 16px 18px 16px;
+}
+.lay-picker .modal-head,
+.slot-picker .modal-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+.slot-picker .lay-help {
+  margin-top: 10px;
+}
+/* In narrow panes the session id gives way first, then the title. */
+.pane-head .ph-title {
+  flex: 0 1 auto;
+  min-width: 70px;
+}
+.pane-head .ph-sid {
+  flex: 0 100 auto;
+  min-width: 0;
+  overflow: hidden;
 }
