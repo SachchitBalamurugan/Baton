@@ -12,8 +12,10 @@ import type { InboxMessage } from '../core/inbox';
 import type { Discovery, FoundRoot, AgentCheck, SuggestedRoot } from '../core/discover';
 
 import type { WorktreeEntry, SetupResult } from '../core/git';
+import type { SubagentInfo, SessionSubagents, SubagentRequest } from '../core/subagents';
 
 export type { WorktreeEntry, SetupResult };
+export type { SubagentInfo, SessionSubagents, SubagentRequest };
 export type { Discovery, FoundRoot, AgentCheck, SuggestedRoot };
 export type { Project, MemoryEntry, Settings, SavedPane, SavedTab, AgentUsage, LimitMatch, AgentKind, SessionInfo, TabKind, UsageHistory, UsageDay, UsageTopProject, UsageTopSession, InboxMessage };
 
@@ -138,6 +140,8 @@ export interface BatonApi {
   worktreeCreate(repo: string, name: string): Promise<WorktreeCreateResult>;
   worktreeList(repo: string): Promise<WorktreeView[]>;
   worktreeRemove(path: string, force?: boolean): Promise<{ path: string; branch?: string }>;
+  /** Sub-agents Claude Code or Codex started inside these sessions, read from their transcripts. */
+  subagents(req: SubagentRequest[]): Promise<SessionSubagents[]>;
   /** Messages agents left for each other (`baton tell`). */
   inbox(): Promise<InboxMessage[]>;
   /** Remove a message once the user sent or dismissed it. */

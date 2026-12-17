@@ -1,11 +1,12 @@
 // The sidebar's Claude, Codex and Usage views, and the pieces the Projects view shares with them.
 import type { AgentKind, AgentUsage, SessionInfo, Settings, UsageHistory, UsagePayload } from '../preload/api';
 import { icon } from './icons';
+import type { OpenSession } from './subagents-view';
 import { toast } from './ui';
 import { AGENT_NAME, AGENT_SHORT, api, baseName, clear, fmtAgo, h } from './util';
 
-export type SidebarView = 'projects' | 'claude' | 'codex' | 'usage';
-export const SIDEBAR_VIEWS: SidebarView[] = ['projects', 'claude', 'codex', 'usage'];
+export type SidebarView = 'projects' | 'claude' | 'codex' | 'agents' | 'usage';
+export const SIDEBAR_VIEWS: SidebarView[] = ['projects', 'claude', 'codex', 'agents', 'usage'];
 
 export interface ViewHost {
   usage(): UsagePayload | null;
@@ -18,6 +19,12 @@ export interface ViewHost {
   resumeLast(project: string): void;
   isOpen(sessionId: string): boolean;
   showView(v: SidebarView): void;
+  /** Open Claude and Codex panes (shell panes too; the Agents view skips them). */
+  openSessions(): OpenSession[];
+  /** Show the pane with this key. */
+  focusTab(key: number): void;
+  /** The Agents view is on screen. */
+  agentsVisible(): boolean;
 }
 
 // ---------------------------------------------------------------- formatting

@@ -28,6 +28,7 @@ import type { HandoffResult, InitialState, SetupFinishResult, MemoryView, Sessio
 import { PtyManager, type TabStateInfo } from './ptys';
 import { alertText, isAlertWorthy, shouldAlert } from '../core/alerts';
 import { discover, type Discovery } from '../core/discover';
+import { listSubagents, type SessionSubagents, type SubagentRequest } from '../core/subagents';
 import { setupAgents } from '../cli/setup';
 
 const SMOKE = process.env.BATON_SMOKE === '1';
@@ -415,6 +416,17 @@ function registerIpc() {
       search: optStr(q?.search, 200),
     };
     return cached(`sessions:${JSON.stringify(query)}`, 4000, () => listSessions(query));
+  });
+  // Sub-agents of the open Claude and Codex tabs. Reads the end of their transcripts (cached by size and mtime).
+  handle('subagents:list', (req: unknown): SessionSubagents[] => {
+    const list: SubagentRequest[] = [];
+    for (const r of Array.isArray(req) ? req.slice(0, 64) : []) {
+      const o = (r && typeof r === 'object' ? r : {}) as Record<string, unknown>;
+      const id = sessionId(o.sessionId);
+      if (!id || !AGENTS.has(o.agent as AgentKind)) continue;
+      list.push({ agent: o.agent as AgentKind, sessionId: id, cwd: optStr(o.cwd) || '' });
+    }
+    return listSubagents(list);
   });
   handle('projects:pin', (p: unknown) => {
     pinProject(dir(p));
