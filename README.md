@@ -68,6 +68,38 @@ These are from Baton's test mode with made-up projects.
 - **Small things that help.** Ctrl+= and Ctrl+- zoom the text in a tab. A global hotkey (Control+Alt+\` by default, change it in Settings) brings Baton up from anywhere and sends it away again. Programs that report progress with OSC 9;4 get a bar on their tab and on the taskbar button. Clickable OSC 8 links and OSC 52 copy work too.
 - **Handoff.** When an agent hits its limit (or gets close), Baton offers to hand off. A handoff writes a brief to `.baton/handoffs/` with the original task, where the work stopped, the recent conversation, the files changed, the git state and the shared memory, then opens the other agent in the same folder with a prompt to read that brief and continue. Set the handoff to ask, automatic or off in Settings. It asks by default; pick Automatic and Baton hands off on its own the moment a limit hits.
 
+## Layouts: up to 4 terminals in one tab
+
+Put Claude Code and Codex side by side, or four sessions from different projects, in one view.
+
+1. **Pick a layout.** Click the grid button in the tab bar or press Ctrl+Shift+L, then pick one (or press its number): one pane, two side by side, two stacked, one big with two on the right, three columns, or a 2x2 grid. New slots take your other open tabs first, then a new shell in the same folder. Every layout is also in Ctrl+Shift+P.
+2. **Choose what runs in each slot.** Every pane has a title bar. Click ⇄ to put a new Claude Code, Codex or shell there, one of your open tabs, or a past session of that project. What was in the slot moves to its own tab.
+3. **Rearrange by dragging.** Drag a title bar, or a tab from the tab bar, onto another pane. Drop it in the middle to swap the two, or near an edge to place it on that side.
+4. **See shared context.** Panes whose agents read the same project's Baton memory get a colored top edge and a shared memory label, one color per project. Panes on different projects have none.
+5. **Watch sub-agents.** A pane's title bar counts the sub-agents its agent has running. Click the count, or the Agents icon on the rail, to see each one's task, status, time, tools and tokens.
+
+![Layout picker with six layouts from one pane to a 2x2 grid](screenshots/layout-picker.png)
+*The layout picker (Ctrl+Shift+L).*
+
+![Slot picker with new agents, open tabs and past sessions to put in a pane](screenshots/swap-slot.png)
+*⇄ on a pane: start a new agent there, move an open tab in, or resume a past session.*
+
+| Keys or mouse | What it does |
+|---|---|
+| Ctrl+Shift+L | Choose a layout |
+| ⇄ on a title bar | Put another session in that pane |
+| Drag a title bar or tab | Swap panes (middle) or place beside (edge) |
+| Double-click a title bar, or ⤢ | Zoom that pane (Ctrl+Shift+Enter) |
+| × on a title bar | Close that pane (Ctrl+Shift+W) |
+| Ctrl+Alt+Arrow | Move focus between panes |
+| Ctrl+Alt+Shift+Arrow | Resize the focused pane |
+
+### Make it yours
+
+Settings (Ctrl+,) has a Layout and look section: show pane title bars only in split tabs, always or never; pick the accent color (purple, blue, pink, teal or orange); set how bright the panes you aren't typing in stay; and turn the shared memory marker on or off. Font, font size, the ghost logo and the GPU renderer are under Terminal.
+
+![Settings with the Layout and look section](screenshots/layout-settings.png)
+
 ## First run
 
 The first time Baton opens, it looks for the Claude Code and Codex sessions already on your computer and shows what it found before you do anything else:
