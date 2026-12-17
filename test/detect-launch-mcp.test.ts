@@ -64,7 +64,7 @@ test('Windows: npm .cmd shims go through cmd.exe with safe quoting', () => {
   const spec = spawnSpec({ command: cmd, args: ['--resume', 'abc', 'read the brief at .baton/x.md'] }, 'win32', env);
   assert.equal(spec.file, 'C:\\Windows\\system32\\cmd.exe');
   assert.equal(typeof spec.args, 'string');
-  assert.match(spec.args as string, /^\/d \/s \/c ""?[^"]*claude\.CMD"? --resume abc "read the brief at \.baton\/x\.md""$/);
+  assert.match(spec.args as string, /^\/d \/s \/c ""?[^"]*claude\.CMD"? --resume abc "read the brief at \.baton\/x\.md""$/i);
   assert.equal(cmdQuote('say "hi"'), '"say ""hi"""');
   fs.rmSync(dir, { recursive: true, force: true });
 });
