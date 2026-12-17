@@ -141,7 +141,7 @@ export function claudeArgsFromArgv(argv: string[]): string[] | null {
   for (let i = 0; i < argv.length; i++) {
     const t = argv[i].replace(/\\/g, '/');
     const base = t.split('/').pop()!.toLowerCase();
-    if (/^claude(\.exe|\.cmd)?$/.test(base) || (/claude-code\//i.test(t) && /\.(c|m)?js$/i.test(base))) return argv.slice(i + 1);
+    if (/^claude(\.exe|\.cmd)?$/i.test(base) || (/claude-code\//i.test(t) && /\.(c|m)?js$/i.test(base))) return argv.slice(i + 1);
   }
   return null;
 }

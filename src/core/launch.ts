@@ -57,7 +57,7 @@ export function resolveExecutable(cmd: string, env: NodeJS.ProcessEnv = process.
   const isWin = platform === 'win32';
   const sep = isWin ? ';' : ':';
   const pathMod = isWin ? path.win32 : path.posix;
-  const exts = isWin ? (env.PATHEXT || '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean) : [''];
+  const exts = isWin ? (env.PATHEXT || '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean).map((e) => e.toLowerCase()) : [''];
   const hasDir = cmd.includes('/') || (isWin && cmd.includes('\\'));
   const tryFile = (f: string): string | null => {
     const hasExt = isWin && /\.[a-z0-9]+$/i.test(f);
