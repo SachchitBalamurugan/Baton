@@ -33,6 +33,7 @@ const api: BatonApi = {
   worktreeCreate: (repo, name) => ipcRenderer.invoke('worktree:create', { repo, name }),
   worktreeList: (repo) => ipcRenderer.invoke('worktree:list', repo),
   worktreeRemove: (path, force) => ipcRenderer.invoke('worktree:remove', { path, force: !!force }),
+  subagents: (req) => ipcRenderer.invoke('subagents:list', req),
   inbox: () => ipcRenderer.invoke('inbox:list'),
   inboxDone: (id) => ipcRenderer.invoke('inbox:done', id),
 

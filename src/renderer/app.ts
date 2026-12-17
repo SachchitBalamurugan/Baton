@@ -54,6 +54,7 @@ import {
   type SidebarView,
   type ViewHost,
 } from './sidebar-views';
+import { AgentsView } from './subagents-view';
 
 const LOGO_SUBTITLE: Record<TabKind, string> = {
   claude: 'Claude Code, with shared memory and handoff to Codex',
@@ -1141,6 +1142,8 @@ async function loadViewData() {
     }
   } else if (v === 'usage') {
     await usageView?.refreshHistory();
+  } else if (v === 'agents') {
+    await agentsView?.poke();
   }
 }
 
@@ -1169,6 +1172,7 @@ let sbHead: HTMLDivElement;
 let sbSearch: HTMLDivElement;
 let rail: HTMLElement;
 let usageView: UsageView | null = null;
+let agentsView: AgentsView | null = null;
 
 const viewHost: ViewHost = {
   usage: () => S.usage,
@@ -1181,12 +1185,29 @@ const viewHost: ViewHost = {
   resumeLast: (p) => resumeLast(p),
   isOpen: (id) => S.tabs.some((t) => t.sessionId === id),
   showView: (v) => setView(v),
+  openSessions: () =>
+    S.tabs.map((t) => {
+      const claudeInShell = t.kind === 'shell' && !!t.live?.running;
+      return {
+        key: t.key,
+        kind: claudeInShell ? 'claude' : t.kind,
+        sessionId: (t.live?.running && t.live.sessionId) || (claudeInShell ? undefined : t.sessionId),
+        cwd: tabDir(t),
+        title: tabLabel(t),
+      };
+    }),
+  focusTab: (key) => {
+    const t = S.tabs.find((x) => x.key === key);
+    if (t) activate(t);
+  },
+  agentsVisible: () => SB.view === 'agents' && !S.sidebarHidden && !document.hidden,
 };
 
 const SEARCH_HINT: Record<SidebarView, string> = {
   projects: 'Search projects and sessions',
   claude: 'Search Claude sessions',
   codex: 'Search Codex sessions',
+  agents: '',
   usage: '',
 };
 
@@ -1225,6 +1246,7 @@ function buildSidebar() {
     railButton('projects', 'projects', 'Projects', 'Projects', () => setView('projects')),
     railButton('claude', 'claude', 'Claude', 'Claude Code sessions and usage', () => setView('claude'), 'claude'),
     railButton('codex', 'codex', 'Codex', 'Codex sessions and usage', () => setView('codex'), 'codex'),
+    railButton('agents', 'agents', 'Agents', 'Sub-agents running in your open tabs', () => setView('agents')),
     railButton('usage', 'usage', 'Usage', 'Usage, history and handoff', () => setView('usage')),
     h('div.rail-spacer'),
     railButton('settings', 'settings', 'Settings', 'Settings (Ctrl+,)', () => openSettings(ctx)),
@@ -1233,6 +1255,8 @@ function buildSidebar() {
   sbSearch = h('div.sb-searchwrap', null, searchInput);
   sbList = h('div.sb-list');
   el.sidebar.append(rail, h('div.sb-panel', null, sbHead, sbSearch, sbList));
+  agentsView = new AgentsView(viewHost);
+  agentsView.start(rail.querySelector<HTMLElement>('.rail-btn[data-view="agents"]'));
   // Drag to resize.
   el.resizer.addEventListener('mousedown', (e) => {
     e.preventDefault();
@@ -1345,7 +1369,7 @@ function renderSidebar() {
   const view = SB.view;
   document.body.dataset.sbView = view;
   searchInput.placeholder = SEARCH_HINT[view];
-  sbSearch.classList.toggle('hidden', view === 'usage');
+  sbSearch.classList.toggle('hidden', view === 'usage' || view === 'agents');
   const scroll = sbList.scrollTop;
   clear(sbHead);
   sbHead.className = `sb-head${view === 'claude' || view === 'codex' ? ' agent' : ''}`;
@@ -1361,6 +1385,16 @@ function renderSidebar() {
       sbList.append(usageView.el);
     }
     usageView.renderCards();
+    return;
+  }
+  if (view === 'agents' && agentsView) {
+    sbHead.append(...agentsView.head());
+    agentsView.render();
+    if (sbList.firstChild !== agentsView.el || sbList.childNodes.length !== 1) {
+      clear(sbList);
+      sbList.append(agentsView.el);
+    }
+    sbList.scrollTop = scroll;
     return;
   }
   clear(sbList);
@@ -1666,6 +1700,7 @@ const ACTIONS: Action[] = [
   { id: 'view-projects', label: 'Show projects', keys: '', run: () => setView('projects') },
   { id: 'view-claude', label: 'Show Claude sessions', keys: '', run: () => setView('claude') },
   { id: 'view-codex', label: 'Show Codex sessions', keys: '', run: () => setView('codex') },
+  { id: 'view-agents', label: 'Show sub-agents in open tabs', keys: '', run: () => setView('agents') },
   { id: 'view-usage', label: 'Show usage and handoff settings', keys: '', run: () => setView('usage') },
   { id: 'next-blocked', label: 'Go to the next tab that needs input', keys: '', run: () => nextBlocked() },
   { id: 'zoom-in', label: 'Bigger text in this tab', keys: 'Ctrl+=', run: () => S.active?.view.zoom(1) },
@@ -1987,7 +2022,19 @@ async function smokeScene(scenes: string[]) {
     await openTab({ kind: 'codex', cwd });
     await openTab({ kind: 'claude', cwd });
   }
-  const t = await openTab({ kind: 'shell', cwd: S.init.home, activate: !scenes.includes('agents') && !scenes.includes('missing') });
+  const watchAgents = view === 'agents' || scenes.includes('subagents');
+  if (watchAgents) {
+    // Resume the newest Claude Code and Codex sessions, so the Agents view reads real transcripts.
+    // Only with a stand-in command given by path (scripts/smoke-subagents-home.mjs writes one), so a
+    // smoke run never starts the real CLI.
+    for (const agent of ['claude', 'codex'] as const) {
+      if (!/[\\/]/.test(agent === 'claude' ? S.settings.claudeCommand : S.settings.codexCommand)) continue;
+      const [s] = await api().listSessions({ agent, limit: 1 });
+      if (s) await openTab({ kind: agent, cwd: s.cwd, resumeId: s.id, activate: agent === 'claude' });
+    }
+    agentsView?.poke();
+  }
+  const t = await openTab({ kind: 'shell', cwd: S.init.home, activate: !scenes.includes('agents') && !scenes.includes('missing') && !watchAgents });
   if (scenes.includes('blocked') && t) activate(t);
   setTimeout(() => t?.id && api().write(t.id, 'echo baton-smoke-ok\r'), 900);
   if (scenes.includes('memory')) setTimeout(() => toggleMemory(ctx, true), 600);

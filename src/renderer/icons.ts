@@ -16,6 +16,11 @@ const SVG: Record<string, string> = {
   usage:
     '<path d="M3.2 14.5a7 7 0 1 1 13.6 0" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>' +
     '<path d="M10 12.2l3.2-4.2" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><circle cx="10" cy="12.6" r="1.4" fill="currentColor"/>',
+  // One agent branching into three helpers.
+  agents:
+    '<circle cx="10" cy="4.8" r="2.3" fill="none" stroke="currentColor" stroke-width="1.5"/>' +
+    '<path d="M10 7.1v2.9M4.5 13V10h11v3M10 10v3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>' +
+    '<circle cx="4.5" cy="15.2" r="1.9" fill="currentColor"/><circle cx="10" cy="15.2" r="1.9" fill="currentColor"/><circle cx="15.5" cy="15.2" r="1.9" fill="currentColor"/>',
   settings:
     '<path d="M3 5.5h8M14.5 5.5H17M3 10h2.5M9 10h8M3 14.5h8M14.5 14.5H17" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>' +
     '<circle cx="12.7" cy="5.5" r="1.7" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="7.2" cy="10" r="1.7" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="12.7" cy="14.5" r="1.7" fill="none" stroke="currentColor" stroke-width="1.5"/>',
