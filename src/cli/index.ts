@@ -5,6 +5,7 @@ import { findSession, listSessions } from '../core/sessions';
 import { addMemory, isLinked, linkMemory, projectMemoryFile, globalMemoryFile, readMemory, removeMemory, searchMemory, unlinkMemory } from '../core/memory';
 import { allUsage, otherAgent, type AgentUsage } from '../core/usage';
 import { createHandoff, latestSession, AGENT_NAME } from '../core/handoff';
+import { editCheckCounts } from '../core/edits';
 import { agentArgv, displayCommand, newSessionId, spawnSpec, type LaunchRequest } from '../core/launch';
 import { loadSettings, settingsFile } from '../core/settings';
 import { fmtAgo, truncate } from '../core/util';
@@ -319,6 +320,7 @@ export async function main(argv: string[]): Promise<number> {
       const to = (p.flags.to === 'claude' || p.flags.to === 'codex' ? p.flags.to : otherAgent(from)) as AgentKind;
       const h = createHandoff({ from, to, project: cwd, session: latestSession(from, cwd), reason: typeof p.flags.reason === 'string' ? p.flags.reason : undefined });
       console.log(`Handoff brief written to ${bold(h.relPath)}${h.session ? dim(` (from ${AGENT_NAME[from]} session ${h.session.id.slice(0, 8)})`) : ''}`);
+      if (h.edits.length) console.log(dim(`Its edits, checked against the disk: ${editCheckCounts(h.edits)} (details in the brief)`));
       if (p.flags['no-start']) {
         console.log(`Start ${AGENT_NAME[to]} with:\n  ${displayCommand(agentArgv({ kind: to, cwd, prompt: h.prompt }, loadSettings()))}`);
         if (p.flags.offer && process.env.BATON === '1') {

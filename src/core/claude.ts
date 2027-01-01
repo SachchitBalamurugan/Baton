@@ -4,6 +4,7 @@ import { claudeRoots } from './paths';
 import { listDirs, listFiles, parseJsonl, readHeadTail, readText, truncate } from './util';
 import type { SessionInfo, Transcript, Turn } from './types';
 import { matchLimit } from './detect';
+import { claudeEditAttempts, resultText, settleCall } from './edits';
 
 /** Text from a Claude message content (string or content-part array). Skips tool results. */
 export function claudeText(content: unknown): string {
@@ -116,16 +117,23 @@ export function listClaudeSessions(): SessionInfo[] {
   return dedupeSessions(claudeRoots().flatMap(listClaudeSessionsIn));
 }
 
-const EDIT_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
-
 export function loadClaudeTranscript(file: string): Transcript {
   const lines = parseJsonl(readText(file) || '');
-  const t: Transcript = { agent: 'claude', sessionId: '', cwd: '', turns: [], filesTouched: [], commands: [], limitHits: [] };
+  const t: Transcript = { agent: 'claude', sessionId: '', cwd: '', turns: [], filesTouched: [], edits: [], commands: [], limitHits: [] };
   const seenAssistant = new Set<string>();
   for (const l of lines) {
     if (!t.cwd && l.cwd) t.cwd = l.cwd;
     if (!t.sessionId && l.sessionId) t.sessionId = l.sessionId;
     if (l.isSidechain) continue;
+    if (l.type === 'user' && Array.isArray(l.message?.content)) {
+      // Tool answers: record whether each edit worked.
+      for (const p of l.message.content) {
+        if (p?.type !== 'tool_result' || typeof p.tool_use_id !== 'string') continue;
+        const text = resultText(p.content);
+        const rejected = /doesn't want to (proceed|take this action)|tool use was rejected/i.test(text);
+        settleCall(t.edits, p.tool_use_id, p.is_error ? 'error' : 'ok', rejected ? 'the user rejected it' : text);
+      }
+    }
     if (isRealUserLine(l)) {
       t.turns.push({ role: 'user', text: claudeText(l.message.content).trim(), ts: l.timestamp });
       continue;
@@ -135,8 +143,12 @@ export function loadClaudeTranscript(file: string): Transcript {
     for (const part of content) {
       if (part?.type === 'tool_use') {
         const inp = part.input || {};
-        if (EDIT_TOOLS.has(part.name) && (inp.file_path || inp.notebook_path)) {
-          pushUnique(t.filesTouched, inp.file_path || inp.notebook_path);
+        const tried = claudeEditAttempts(part, l.timestamp);
+        if (tried.length) {
+          // Claude logs a message once per content block; don't count the same call twice.
+          const fresh = tried.filter((a) => !a.callId || !t.edits.some((e) => e.callId === a.callId));
+          t.edits.push(...fresh);
+          for (const a of tried) pushUnique(t.filesTouched, a.file);
         } else if (part.name === 'Bash' && typeof inp.command === 'string') {
           t.commands.push(truncate(inp.command, 200));
         }

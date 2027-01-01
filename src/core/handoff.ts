@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { gitSnapshot, excludeFromGit } from './git';
+import { checkEdits, renderEditCheck, summarizeByFile, type FileCheck } from './edits';
 import { renderMemory } from './memory';
 import { projectBatonDir, projectKey } from './paths';
 import { listSessions, loadTranscript } from './sessions';
@@ -28,6 +29,8 @@ export interface Handoff {
   prompt: string;
   brief: string;
   session: SessionInfo | null;
+  /** The previous agent's edits, checked against the disk (empty without a transcript). */
+  edits: FileCheck[];
 }
 
 function rel(project: string, f: string): string {
@@ -40,8 +43,15 @@ function clip(s: string, n: number): string {
   return t.length > n ? t.slice(0, n) + `\n… (${t.length - n} more characters)` : t;
 }
 
-export function buildBrief(o: HandoffOptions, t: Transcript | null, session: SessionInfo | null): string {
+/** The previous agent's edits, each checked against the files as they are now. */
+export function checkTranscriptEdits(o: Pick<HandoffOptions, 'project'>, t: Transcript | null): FileCheck[] {
+  if (!t || !t.edits.length) return [];
+  return summarizeByFile(checkEdits(t.edits, { baseDir: t.cwd || o.project }));
+}
+
+export function buildBrief(o: HandoffOptions, t: Transcript | null, session: SessionInfo | null, files: FileCheck[] = checkTranscriptEdits(o, t)): string {
   const now = o.now || new Date();
+  const g = gitSnapshot(o.project);
   const from = AGENT_NAME[o.from];
   const to = AGENT_NAME[o.to];
   const out: string[] = [];
@@ -72,11 +82,7 @@ export function buildBrief(o: HandoffOptions, t: Transcript | null, session: Ses
       const who = turn.role === 'user' ? 'User' : from;
       out.push(`**${who}:** ${clip(turn.text, turn.role === 'user' ? 1200 : 900)}`, '');
     }
-    if (t.filesTouched.length) {
-      out.push('## Files it changed (newest last)', '');
-      for (const f of t.filesTouched.slice(-30)) out.push(`- ${rel(o.project, f)}`);
-      out.push('');
-    }
+    out.push(...renderEditCheck(files, { agentName: from, rel: (f) => rel(o.project, f), hasGit: !!g }));
     if (t.commands.length) {
       out.push('## Commands it ran recently', '');
       for (const c of t.commands.slice(-12)) out.push('- `' + truncate(c, 160).replace(/`/g, "'") + '`');
@@ -86,7 +92,6 @@ export function buildBrief(o: HandoffOptions, t: Transcript | null, session: Ses
     out.push('## Conversation', '', `No ${from} transcript was found for this project, so this brief only has the repo state and shared memory.`, '');
   }
 
-  const g = gitSnapshot(o.project);
   if (g) {
     out.push('## Git state', '', `Branch: ${g.branch}`, '');
     out.push('Uncommitted changes (`git status --short`):', '', '```', g.status || '(clean)', '```', '');
@@ -96,7 +101,7 @@ export function buildBrief(o: HandoffOptions, t: Transcript | null, session: Ses
 
   out.push('## Shared memory', '', renderMemory(o.project), '');
   out.push('## How to continue', '');
-  out.push('1. Look at the real state first (`git status`, `git diff`, run the tests) before changing anything.');
+  out.push(g ? '1. Look at the real state first (`git status`, `git diff`, run the tests) before changing anything. Redo any edit listed as not on disk, and check the ones Baton couldn\'t confirm.' : '1. Look at the real state first (open the files above, run the tests) before changing anything. Redo any edit listed as not on disk, and check the ones Baton couldn\'t confirm.');
   out.push('2. Finish the latest user request above, then carry on with the original task.');
   out.push('3. Save lasting decisions to shared memory (`memory_add` tool on the `baton` MCP server, or `baton memory add "..."`).');
   out.push('4. Tell the user in one line that you picked up from ' + from + ' and what you are doing next.');
@@ -111,7 +116,8 @@ export function latestSession(agent: AgentKind, project: string): SessionInfo | 
 export function createHandoff(o: HandoffOptions): Handoff {
   const session = o.session === undefined ? latestSession(o.from, o.project) : o.session;
   const transcript = session && projectKey(session.cwd) === projectKey(o.project) ? loadTranscript(session) : session ? loadTranscript(session) : null;
-  const brief = buildBrief(o, transcript, session);
+  const edits = checkTranscriptEdits(o, transcript);
+  const brief = buildBrief(o, transcript, session, edits);
   const now = o.now || new Date();
   const stamp = now.toISOString().replace(/[:.]/g, '-').replace(/-\d{3}Z$/, 'Z');
   const dir = path.join(projectBatonDir(o.project), 'handoffs');
@@ -121,5 +127,5 @@ export function createHandoff(o: HandoffOptions): Handoff {
   excludeFromGit(o.project, '.baton/handoffs/');
   const relPath = path.relative(o.project, file).split(path.sep).join('/');
   const prompt = `You are picking up work that ${AGENT_NAME[o.from]} started in this project. Read the handoff brief at ${relPath} first, then continue from where it stopped.`;
-  return { file, relPath, prompt, brief, session };
+  return { file, relPath, prompt, brief, session, edits };
 }

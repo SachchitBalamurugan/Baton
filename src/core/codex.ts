@@ -5,6 +5,7 @@ import { dedupeSessions } from './claude';
 import { listDirs, listFiles, parseJsonl, readHeadTail, readText, truncate } from './util';
 import type { SessionInfo, Transcript } from './types';
 import { matchLimit } from './detect';
+import { codexOutcome, extractPatch, patchAttempts, settleCall } from './edits';
 
 /** Codex rollout files: <codex home>/sessions/YYYY/MM/DD/rollout-<time>-<uuid>.jsonl, in every Codex home (or the ones given). */
 export function listCodexRolloutFiles(roots: string[] = codexRoots()): string[] {
@@ -118,11 +119,18 @@ export function patchFiles(patch: string): string[] {
 
 export function loadCodexTranscript(file: string): Transcript {
   const lines = parseJsonl(readText(file) || '');
-  const t: Transcript = { agent: 'codex', sessionId: '', cwd: '', turns: [], filesTouched: [], commands: [], limitHits: [] };
+  const t: Transcript = { agent: 'codex', sessionId: '', cwd: '', turns: [], filesTouched: [], edits: [], commands: [], limitHits: [] };
   const touch = (f: string) => {
     const i = t.filesTouched.indexOf(f);
     if (i >= 0) t.filesTouched.splice(i, 1);
     t.filesTouched.push(f);
+  };
+  const fromEvent = new Set<string>();
+  const addPatch = (patch: string, ts?: string, callId?: string) => {
+    const tried = patchAttempts(patch, ts, callId);
+    t.edits.push(...tried);
+    for (const a of tried) touch(a.file);
+    if (!tried.length) patchFiles(patch).forEach(touch);
   };
   for (const l of lines) {
     const p = l.payload || {};
@@ -153,14 +161,23 @@ export function loadCodexTranscript(file: string): Transcript {
           /* ignore */
         }
         const cmd = args.command;
-        const cmdStr = Array.isArray(cmd) ? cmd.join(' ') : typeof cmd === 'string' ? cmd : '';
-        if (cmdStr) {
-          if (cmdStr.includes('*** Begin Patch')) patchFiles(cmdStr).forEach(touch);
-          else t.commands.push(truncate(cmdStr.replace(/^bash -lc /, ''), 200));
-        }
+        const cmdStr = Array.isArray(cmd) ? cmd.join('\n') : typeof cmd === 'string' ? cmd : typeof args.input === 'string' ? args.input : '';
+        const patch = cmdStr ? extractPatch(cmdStr) : null;
+        if (patch) addPatch(patch, l.timestamp, p.call_id || p.id);
+        else if (cmdStr) t.commands.push(truncate((Array.isArray(cmd) ? cmd.join(' ') : cmdStr).replace(/^bash -lc /, ''), 200));
       } else if (p.type === 'custom_tool_call' && p.name === 'apply_patch' && typeof p.input === 'string') {
-        patchFiles(p.input).forEach(touch);
+        addPatch(p.input, l.timestamp, p.call_id || p.id);
+      } else if (p.type === 'function_call_output' || p.type === 'custom_tool_call_output') {
+        // Only settles calls that were patches; other outputs match no attempt.
+        const r = codexOutcome(p.output);
+        if (!fromEvent.has(p.call_id)) settleCall(t.edits, p.call_id, r ? r.result : 'unknown', r?.text);
       }
+      continue;
+    }
+    if (l.type === 'event_msg' && p.type === 'patch_apply_end' && typeof p.success === 'boolean') {
+      // Codex's own record of the patch, when present, beats reading the output text.
+      settleCall(t.edits, p.call_id, p.success ? 'ok' : 'error', String(p.stderr || p.stdout || '').trim().slice(0, 160));
+      if (p.call_id) fromEvent.add(p.call_id);
     }
   }
   if (!t.sessionId) t.sessionId = path.basename(file, '.jsonl');
