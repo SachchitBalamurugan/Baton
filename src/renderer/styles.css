@@ -106,8 +106,9 @@ kbd {
   min-height: 0;
   min-width: 0;
 }
+/* The hidden sidebar and its resizer leave the grid, so the main area and the memory panel are the only columns. */
 body.sidebar-hidden #app {
-  grid-template-columns: 0 0 1fr auto;
+  grid-template-columns: 1fr auto;
 }
 body.sidebar-hidden #sidebar,
 body.sidebar-hidden #sb-resizer {
